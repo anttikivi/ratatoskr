@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+// Package version provides build and version information of the current binary.
 package version
 
 // Version is the parsed version object of the current build. It is created in

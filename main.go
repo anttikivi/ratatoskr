@@ -2,6 +2,10 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+/*
+ * Ratatoskr is a request-to-action backend for static websites for sending data
+ * as emails via SMTP.
+ */
 package main
 
 import (
