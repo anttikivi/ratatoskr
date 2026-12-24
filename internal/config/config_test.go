@@ -19,12 +19,13 @@ import (
 )
 
 const (
-	testUsername = "user"
-	testAddress  = "127.0.0.1:8080"
-	testLoopback = "127.0.0.1"
-	testSMTPKey  = "smtp"
-	testSMTPHost = "smtp.example.com"
-	testEnv      = "RATATOSKR_TEST_SMTP_PASSWORD"
+	testUsername     = "user"
+	testAddress      = "127.0.0.1:8080"
+	testLoopback     = "127.0.0.1"
+	testSMTPKey      = "smtp"
+	testEndpointsKey = "endpoints"
+	testSMTPHost     = "smtp.example.com"
+	testEnv          = "RATATOSKR_TEST_SMTP_PASSWORD"
 )
 
 // fullConfig is a complete config file that uses every setting.
@@ -128,6 +129,14 @@ func loadWith(t *testing.T, key, value string, overrides Overrides) (*Config, er
 		"bodyMaxBytes": jsontext.Value(`1024`),
 		"rateLimit":    jsontext.Value(`{"perIpPerEndpoint": 10, "window": "1m"}`),
 		testSMTPKey:    jsontext.Value(`{"host": "smtp.example.com"}`),
+		testEndpointsKey: jsontext.Value(`{"notify": {
+			"token": "test-token",
+			"subjectTemplate": "Hello",
+			"textTemplate": "message.txt",
+			"from": "sender@example.com",
+			"to": ["recipient@example.com"],
+			"allowedOrigins": ["https://example.com"]
+		}}`),
 	}
 
 	raw[key] = jsontext.Value(value)
@@ -201,6 +210,9 @@ func TestEndpointToken(t *testing.T) {
 		"abc\x00":   false,
 		"abc\x1f":   false,
 		"abc\x7f":   false,
+		"abc\tdef":  false,
+		"abcé":      false,
+		"abc\u00a0": false,
 	} {
 		cfg := validConfig()
 		ep := cfg.Endpoints["notify"]
@@ -239,6 +251,8 @@ func TestInvalidMailConfiguration(t *testing.T) {
 	t.Parallel()
 
 	tests := map[string]func(*Config){
+		"missing endpoints":   func(c *Config) { c.Endpoints = nil },
+		"empty endpoints":     func(c *Config) { c.Endpoints = map[string]Endpoint{} },
 		"missing SMTP":        func(c *Config) { c.SMTP = nil },
 		"missing host":        func(c *Config) { c.SMTP.Host = "" },
 		"invalid TLS":         func(c *Config) { c.SMTP.TLSMode = "optional" },
@@ -508,7 +522,7 @@ func TestMembers(t *testing.T) {
 
 			var overrides Overrides
 
-			_, err := loadWith(t, "endpoints", `{"notify": {
+			_, err := loadWith(t, testEndpointsKey, `{"notify": {
 				"token": "test-token",
 				"subjectTemplate": "Hello",
 				"textTemplate": "message.txt",
@@ -792,8 +806,8 @@ func TestErrorsDoNotContainSecrets(t *testing.T) {
 			testSMTPKey, `{"host": "h", "username": "user", "tlsMode": "none", "passwordEnv": "` + testEnv + `"}`,
 		},
 		"password of wrong type": {testSMTPKey, `{"host": "h", "username": "user", "password": 31337}`},
-		"token of wrong type":    {"endpoints", `{"notify": {"token": 31337}}`},
-		"invalid endpoint":       {"endpoints", `{"notify": {"token": "31337"}}`},
+		"token of wrong type":    {testEndpointsKey, `{"notify": {"token": 31337}}`},
+		"invalid endpoint":       {testEndpointsKey, `{"notify": {"token": "31337"}}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var overrides Overrides

@@ -72,7 +72,7 @@ type Overrides struct {
 type Config struct {
 	// Endpoints contains the endpoint configurations of this server. The keys
 	// of the map are the names of the endpoints. They must be valid for use in
-	// the server's paths.
+	// the server's paths. At least one endpoint is required.
 	Endpoints map[string]Endpoint `json:"endpoints"`
 	SMTP      *SMTP               `json:"smtp"`
 	// HTTPAddress is the address that the HTTP server should be bound to. It
@@ -111,7 +111,8 @@ type SMTP struct {
 // requests.
 type Endpoint struct {
 	// Token is the required X-Ratatoskr-Token header value. It must be
-	// non-empty and survive HTTP header parsing unchanged.
+	// non-empty printable ASCII without surrounding spaces so that it survives
+	// being sent as an HTTP header unchanged.
 	Token string `json:"token"`
 	// SubjectTemplate is a Go text template string that is used to create the
 	// subject line of the emails from this endpoint.
@@ -371,14 +372,16 @@ func isHostname(host string) bool {
 	return strings.Trim(labels[len(labels)-1], "0123456789") != ""
 }
 
-// HTTP trims surrounding spaces and tabs and disallows other ASCII controls.
+// validToken reports whether the token can be matched against an HTTP header
+// value. HTTP trims surrounding spaces, and browsers do not send non-ASCII
+// characters as UTF-8.
 func validToken(token string) bool {
-	if strings.TrimSpace(token) == "" || strings.Trim(token, " \t") != token {
+	if token == "" || strings.Trim(token, " ") != token {
 		return false
 	}
 
 	for _, r := range token {
-		if (r < ' ' && r != '\t') || r == '\x7f' {
+		if r < ' ' || r > '~' {
 			return false
 		}
 	}
@@ -401,6 +404,10 @@ func (c *Config) validate() error {
 		return fmt.Errorf("%w: bodyMaxBytes must be positive", errConfig)
 	}
 
+	if len(c.Endpoints) == 0 {
+		return fmt.Errorf("%w: at least one endpoint is required", errEndpoint)
+	}
+
 	for key := range c.Endpoints {
 		ep := c.Endpoints[key]
 
@@ -418,7 +425,7 @@ func (c *Config) validate() error {
 
 		if !validToken(ep.Token) {
 			return fmt.Errorf(
-				"%w: endpoint %q: token must be a nonempty HTTP header value without leading or trailing whitespace",
+				"%w: endpoint %q: token must be nonempty printable ASCII without leading or trailing spaces",
 				errEndpoint,
 				key,
 			)
