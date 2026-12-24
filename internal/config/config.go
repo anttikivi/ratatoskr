@@ -110,8 +110,8 @@ type SMTP struct {
 // Endpoint is the configuration of a single endpoint on the server receiving
 // requests.
 type Endpoint struct {
-	// Token is the value in header X-Ratatoskr-Token header that must be
-	// matching. It must not be empty.
+	// Token is the required X-Ratatoskr-Token header value. It must be
+	// non-empty and survive HTTP header parsing unchanged.
 	Token string `json:"token"`
 	// SubjectTemplate is a Go text template string that is used to create the
 	// subject line of the emails from this endpoint.
@@ -135,7 +135,8 @@ type Endpoint struct {
 	// requests to this endpoint.
 	Members map[string]EndpointMember `json:"members"`
 	// AllowedOrigins is the list of origins that are allowed to send requests
-	// to this endpoint. It must not be empty.
+	// to this endpoint. It must not be empty. Load normalizes the host, scheme,
+	// and port.
 	AllowedOrigins []string `json:"allowedOrigins"`
 }
 
@@ -267,17 +268,14 @@ func redactSyntaxError(err error) error {
 		return err
 	}
 
-	switch syntaxErr.JSONPointer.LastToken() {
-	case "password", "token":
-		return fmt.Errorf(
-			"%w: invalid JSON string within %q after offset %d",
-			errConfig,
-			syntaxErr.JSONPointer,
-			syntaxErr.ByteOffset,
-		)
-	default:
-		return err
+	// A malformed array or object can also expose secret data in the pointer.
+	for ptr := syntaxErr.JSONPointer; ptr != ""; ptr = ptr.Parent() {
+		if ptr == "/smtp/password" || (ptr.Parent().Parent() == "/endpoints" && ptr.LastToken() == "token") {
+			return fmt.Errorf("%w: invalid JSON within %q after offset %d", errConfig, ptr, syntaxErr.ByteOffset)
+		}
 	}
+
+	return err
 }
 
 // parseProxy parses a single IP address or a CIDR range.
@@ -333,25 +331,33 @@ func validateHTTPAddress(address string) error {
 		return fmt.Errorf("%w: %q: port must be between 1 and 65535", ErrHTTPAddress, address)
 	}
 
-	if host == "" {
-		return nil
-	}
-
-	_, err = netip.ParseAddr(host)
-	if err != nil && !isHostname(host) {
+	if host != "" && !isHost(host) {
 		return fmt.Errorf("%w: %q: host must be an IP address or a hostname", ErrHTTPAddress, address)
 	}
 
 	return nil
 }
 
+func isHost(host string) bool {
+	_, err := netip.ParseAddr(host)
+
+	return err == nil || isHostname(host)
+}
+
 // isHostname reports whether the host is a syntactically valid hostname. Hosts
 // ending in a numeric label are malformed IPv4 addresses, not hostnames.
 func isHostname(host string) bool {
+	const maxHostLength, maxLabelLength = 253, 63
+
+	if len(host) > maxHostLength {
+		return false
+	}
+
 	labels := strings.Split(host, ".")
 
 	for _, label := range labels {
-		if label == "" || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+		if label == "" || len(label) > maxLabelLength || strings.HasPrefix(label, "-") ||
+			strings.HasSuffix(label, "-") {
 			return false
 		}
 
@@ -363,6 +369,21 @@ func isHostname(host string) bool {
 	}
 
 	return strings.Trim(labels[len(labels)-1], "0123456789") != ""
+}
+
+// HTTP trims surrounding spaces and tabs and disallows other ASCII controls.
+func validToken(token string) bool {
+	if strings.TrimSpace(token) == "" || strings.Trim(token, " \t") != token {
+		return false
+	}
+
+	for _, r := range token {
+		if (r < ' ' && r != '\t') || r == '\x7f' {
+			return false
+		}
+	}
+
+	return true
 }
 
 func (c *Config) validate() error {
@@ -395,8 +416,12 @@ func (c *Config) validate() error {
 			return fmt.Errorf("%w: invalid endpoint name %q", errEndpoint, key)
 		}
 
-		if strings.TrimSpace(ep.Token) == "" {
-			return fmt.Errorf("%w: endpoint %q: token is required", errEndpoint, key)
+		if !validToken(ep.Token) {
+			return fmt.Errorf(
+				"%w: endpoint %q: token must be a nonempty HTTP header value without leading or trailing whitespace",
+				errEndpoint,
+				key,
+			)
 		}
 
 		err := ep.validateMail()
@@ -428,6 +453,10 @@ func (c *Config) validate() error {
 func (s *SMTP) validate() error {
 	if s == nil || strings.TrimSpace(s.Host) == "" {
 		return fmt.Errorf("%w: host is required", errSMTP)
+	}
+
+	if !isHost(s.Host) {
+		return fmt.Errorf("%w: host must be an IP address or a hostname without a port", errSMTP)
 	}
 
 	if s.TLSMode == "" {
@@ -530,15 +559,61 @@ func (e *Endpoint) validateOrigins() error {
 		return fmt.Errorf("%w: allowedOrigins must contain at least one origin", errEndpoint)
 	}
 
-	for _, origin := range e.AllowedOrigins {
-		parsed, err := url.Parse(origin)
-		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" ||
-			parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
-			return fmt.Errorf("%w: allowedOrigins must contain HTTP(S) origins without paths", errEndpoint)
+	for i, origin := range e.AllowedOrigins {
+		normalized, ok := normalizeOrigin(origin)
+		if !ok {
+			return fmt.Errorf("%w: allowedOrigins[%d] must be an HTTP(S) origin without a path", errEndpoint, i)
 		}
+
+		e.AllowedOrigins[i] = normalized
 	}
 
 	return nil
+}
+
+// normalizeOrigin returns the form used by the browser's Origin header.
+func normalizeOrigin(origin string) (string, bool) {
+	parsed, err := url.Parse(origin)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") ||
+		parsed.User != nil || parsed.Path != "" || strings.ContainsAny(origin, "?#") ||
+		strings.HasSuffix(parsed.Host, ":") {
+		return "", false
+	}
+
+	host, ok := normalizeOriginHost(parsed)
+	if !ok {
+		return "", false
+	}
+
+	normalized := parsed.Scheme + "://" + host
+	if parsed.Port() == "" {
+		return normalized, true
+	}
+
+	port, err := strconv.ParseUint(parsed.Port(), 10, 16)
+	if err != nil || port == 0 {
+		return "", false
+	}
+
+	if (parsed.Scheme == "http" && port == 80) || (parsed.Scheme == "https" && port == 443) {
+		return normalized, true
+	}
+
+	return normalized + ":" + strconv.FormatUint(port, 10), true
+}
+
+func normalizeOriginHost(parsed *url.URL) (string, bool) {
+	host := parsed.Hostname()
+	if !strings.HasPrefix(parsed.Host, "[") {
+		return strings.ToLower(host), !strings.Contains(host, ":") && isHost(host)
+	}
+
+	addr, err := netip.ParseAddr(host)
+	if err != nil || !addr.Is6() || addr.Zone() != "" {
+		return "", false
+	}
+
+	return "[" + addr.String() + "]", true
 }
 
 func (e *Endpoint) validateMembers() error {

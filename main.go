@@ -9,6 +9,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -18,6 +19,8 @@ import (
 	"github.com/anttikivi/ratatoskr/internal/config"
 	"github.com/anttikivi/ratatoskr/internal/version"
 )
+
+var errUnexpectedArgument = errors.New("unexpected positional argument")
 
 func main() {
 	if len(os.Args) > 1 {
@@ -76,6 +79,10 @@ func parseFlags(flags *flag.FlagSet, args []string) (string, config.Overrides, e
 	err := flags.Parse(args)
 	if err != nil {
 		return "", config.Overrides{}, fmt.Errorf("failed to parse the command-line flags: %w", err)
+	}
+
+	if flags.NArg() != 0 {
+		return "", config.Overrides{}, fmt.Errorf("%w: %q", errUnexpectedArgument, flags.Arg(0))
 	}
 
 	return *path, overrides, nil

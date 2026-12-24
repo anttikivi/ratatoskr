@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +23,7 @@ const (
 	testAddress  = "127.0.0.1:8080"
 	testLoopback = "127.0.0.1"
 	testSMTPKey  = "smtp"
+	testSMTPHost = "smtp.example.com"
 	testEnv      = "RATATOSKR_TEST_SMTP_PASSWORD"
 )
 
@@ -43,7 +45,9 @@ const fullConfig = `{
   "endpoints": {
     "contact": {
       "token": "contact-token",
-      "allowedOrigins": ["https://example.com", "https://www.example.com"],
+      "allowedOrigins": [
+        "HTTPS://Example.COM:443", "http://localhost:80", "https://127.0.0.1:8443", "http://[::1]:8080"
+      ],
       "from": "Example <noreply@example.com>",
       "to": ["info@example.com"],
       "replyToMember": "email",
@@ -86,7 +90,7 @@ const fullConfig = `{
 func validConfig() Config {
 	return Config{
 		HTTPAddress: testAddress, BodyMaxBytes: 1024,
-		SMTP:      &SMTP{Host: "smtp.example.com"},
+		SMTP:      &SMTP{Host: testSMTPHost},
 		RateLimit: RateLimit{PerIPPerEndpoint: 10, Window: 60000000000},
 		Endpoints: map[string]Endpoint{
 			"notify": {
@@ -151,6 +155,83 @@ func TestSMTPDefaults(t *testing.T) {
 
 	if cfg.SMTP.TLSMode != "starttls" || cfg.SMTP.Port != 587 || cfg.SMTP.Timeout <= 0 {
 		t.Fatalf("unexpected defaults: %#v", cfg.SMTP)
+	}
+}
+
+func TestSMTPHost(t *testing.T) {
+	t.Parallel()
+
+	for host, valid := range map[string]bool{
+		testSMTPHost:                    true,
+		"localhost":                     true,
+		testLoopback:                    true,
+		"2001:db8::1":                   true,
+		"smtp://example.com":            false,
+		"smtp.example.com:587":          false,
+		"[2001:db8::1]:465":             false,
+		"h ost":                         false,
+		" smtp.example.com":             false,
+		"localhost\n":                   false,
+		"256.0.0.1":                     false,
+		strings.Repeat("a", 64):         false,
+		strings.Repeat("a.", 127) + "b": false,
+	} {
+		cfg := validConfig()
+		cfg.SMTP.Host = host
+
+		err := cfg.validate()
+		if (err == nil) != valid || (err != nil && !errors.Is(err, errSMTP)) {
+			t.Errorf("SMTP host %q: valid = %t, got error: %v", host, valid, err)
+		}
+	}
+}
+
+func TestEndpointToken(t *testing.T) {
+	t.Parallel()
+
+	for token, valid := range map[string]bool{
+		"abc-123==": true,
+		"abc def":   true,
+		" abc":      false,
+		"abc ":      false,
+		"\tabc":     false,
+		"abc\t":     false,
+		"abc\rdef":  false,
+		"abc\ndef":  false,
+		"abc\x00":   false,
+		"abc\x1f":   false,
+		"abc\x7f":   false,
+	} {
+		cfg := validConfig()
+		ep := cfg.Endpoints["notify"]
+		ep.Token = token
+		cfg.Endpoints["notify"] = ep
+
+		err := cfg.validate()
+		if (err == nil) != valid || (err != nil && !errors.Is(err, errEndpoint)) {
+			t.Errorf("token %q: valid = %t, got error: %v", token, valid, err)
+		}
+	}
+}
+
+func TestInvalidOrigins(t *testing.T) {
+	t.Parallel()
+
+	for _, origin := range []string{
+		"https://:443", "https://example.com:65536", "https://example.com:", "https://example.com:0",
+		"https://example.com?", "https://example.com#", "https://example.com?q", "https://example.com#f",
+		"https://example.com/", "https://user@example.com", "ftp://example.com",
+		"https://*.example.com", "https://example..com", "https://[example.com]", "https://[fe80::1%25en0]",
+	} {
+		cfg := validConfig()
+		ep := cfg.Endpoints["notify"]
+		ep.AllowedOrigins = append(ep.AllowedOrigins, origin)
+		cfg.Endpoints["notify"] = ep
+
+		err := cfg.validate()
+		if !errors.Is(err, errEndpoint) {
+			t.Errorf("expected an endpoint error for origin %q, got: %v", origin, err)
+		}
 	}
 }
 
@@ -254,7 +335,7 @@ func TestLoadResolvesTemplatePaths(t *testing.T) {
 	}
 
 	raw["rateLimit"] = map[string]any{"perIpPerEndpoint": 10, "window": "1m"}
-	raw["smtp"] = map[string]any{"host": "smtp.example.com", "timeout": "5s"}
+	raw["smtp"] = map[string]any{"host": testSMTPHost, "timeout": "5s"}
 
 	data, err = json.Marshal(raw)
 	if err != nil {
@@ -310,6 +391,11 @@ func TestLoadFullConfig(t *testing.T) {
 
 	if time.Duration(cfg.RateLimit.Window) != time.Minute || time.Duration(cfg.SMTP.Timeout) != 10*time.Second {
 		t.Errorf("unexpected durations: %v, %v", cfg.RateLimit.Window, cfg.SMTP.Timeout)
+	}
+
+	want := []string{"https://example.com", "http://localhost", "https://127.0.0.1:8443", "http://[::1]:8080"}
+	if got := cfg.Endpoints["contact"].AllowedOrigins; !slices.Equal(got, want) {
+		t.Errorf("got origins %q, want %q", got, want)
 	}
 
 	rental := cfg.Endpoints["rental"]
@@ -664,9 +750,15 @@ func TestMissingPasswordEnv(t *testing.T) {
 func TestSyntaxErrorsDoNotContainSecrets(t *testing.T) {
 	t.Parallel()
 
+	const passwordPath = "/smtp/password"
+
 	for _, test := range []struct{ path, data string }{
-		{"/smtp/password", `{"smtp": {"password": "\ud80031337"}}`},
+		{passwordPath, `{"smtp": {"password": "\ud80031337"}}`},
 		{"/endpoints/notify/token", `{"endpoints": {"notify": {"token": "\ud80031337"}}}`},
+		{passwordPath, `{"smtp": {"password": ["\ud80031337"]}}`},
+		{passwordPath, `{"smtp": {"password": {"31337": {"password": "\q"}}}}`},
+		{"/endpoints/notify/token", `{"endpoints": {"notify": {"token": {"31337": "\q"}}}}`},
+		{"/endpoints/token/token", `{"endpoints": {"token": {"token": ["\ud80031337"]}}}`},
 	} {
 		t.Run(test.path, func(t *testing.T) {
 			t.Parallel()
@@ -674,7 +766,7 @@ func TestSyntaxErrorsDoNotContainSecrets(t *testing.T) {
 			var overrides Overrides
 
 			_, err := Load(writeConfig(t, test.data), overrides)
-			if err == nil || !strings.Contains(err.Error(), test.path) {
+			if err == nil || !strings.Contains(err.Error(), `"`+test.path+`"`) {
 				t.Fatalf("expected an error naming %q, got: %v", test.path, err)
 			}
 

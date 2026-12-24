@@ -5,6 +5,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"io"
 	"log/slog"
@@ -58,6 +59,21 @@ func TestParseFlagsInvalidLogLevel(t *testing.T) {
 		_, _, err := parseFlags(newFlagSet(), []string{"-log-level", level})
 		if err == nil {
 			t.Errorf("accepted invalid log level %q", level)
+		}
+	}
+}
+
+func TestParseFlagsRejectsPositionalArguments(t *testing.T) {
+	t.Parallel()
+
+	for _, args := range [][]string{
+		{"config.json"},
+		{"-config", "config.json", "oops", "-http-address", ":8080"},
+		{"--", "-log-level=debug"},
+	} {
+		_, _, err := parseFlags(newFlagSet(), args)
+		if !errors.Is(err, errUnexpectedArgument) {
+			t.Errorf("expected a positional argument error for %q, got: %v", args, err)
 		}
 	}
 }
