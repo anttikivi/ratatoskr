@@ -9,20 +9,27 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"log"
 	"log/slog"
 	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
 	"github.com/anttikivi/ratatoskr/internal/config"
+	"github.com/anttikivi/ratatoskr/internal/server"
 	"github.com/anttikivi/ratatoskr/internal/version"
 )
 
 var errUnexpectedArgument = errors.New("unexpected positional argument")
 
 func main() {
+	ctx := context.Background()
+
 	if len(os.Args) > 1 {
 		if os.Args[1] == "version" {
 			_, err := fmt.Fprintf(os.Stdout, "ratatoskr version %s\n", version.Version)
@@ -50,6 +57,39 @@ func main() {
 			Level:     cfg.LogLevel,
 		})),
 	)
+
+	srv, err := server.New(cfg)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	errCh := make(chan error, 1)
+
+	go func() {
+		slog.InfoContext(ctx, "running the server")
+
+		errCh <- srv.Run()
+	}()
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+
+	select {
+	case sig := <-sigCh:
+		slog.InfoContext(ctx, "signal received", "signal", sig.String())
+	case err = <-errCh:
+		slog.ErrorContext(ctx, "server runner returned error", "error", err.Error())
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	err = srv.Shutdown(ctx)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	slog.InfoContext(ctx, "shutdown complete")
 }
 
 // parseFlags defines the command-line flags in the given flag set and parses
