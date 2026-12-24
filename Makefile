@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 Antti Kivi <antti@anttikivi.com>
+#
+# SPDX-License-Identifier: Apache-2.0
+
 .POSIX:
 .SUFFIXES:
 
@@ -42,7 +46,7 @@ test: FORCE
 # DEVELOPMENT & BUILDING
 
 tidy: FORCE bin/gci bin/gofumpt bin/golines
-	command -v uvx >/dev/null 2>&1 && uvx --from='reuse[charset-normalizer]==$(REUSE_VERSION)' reuse annotate -c "Antti Kivi <antti@anttikivi.com>" -l Apache-2.0 --copyright-prefix spdx-symbol *.go internal/**/*.go .golangci.yml
+	command -v uvx >/dev/null 2>&1 && uvx --from='reuse[charset-normalizer]==$(REUSE_VERSION)' reuse annotate -c "Antti Kivi <antti@anttikivi.com>" -l Apache-2.0 --copyright-prefix spdx-symbol *.go internal/**/*.go .golangci.yml Makefile
 	"$(GO)" mod tidy -v
 	./bin/gci write .
 	./bin/golines -m 120 -t 4 --no-chain-split-dots --no-reformat-tags -w .

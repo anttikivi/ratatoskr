@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: © 2026 Antti Kivi <antti@anttikivi.com>
+//
+// SPDX-License-Identifier: Apache-2.0
+
 package version
 
 // Version is the parsed version object of the current build. It is created in
