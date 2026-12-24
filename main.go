@@ -14,6 +14,7 @@ import (
 	"log"
 	"os"
 
+	"github.com/anttikivi/ratatoskr/internal/config"
 	"github.com/anttikivi/ratatoskr/internal/version"
 )
 
@@ -34,6 +35,10 @@ func main() {
 
 	flag.Parse()
 
-	_ = cfgFlag
+	_, err := config.Load(*cfgFlag)
+	if err != nil {
+		log.Fatal(err)
+	}
+
 	_ = httpAddress
 }
