@@ -12,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"log/slog"
 	"os"
 
 	"github.com/anttikivi/ratatoskr/internal/config"
@@ -30,15 +31,52 @@ func main() {
 		}
 	}
 
-	cfgFlag := flag.String("config", "/etc/ratatoskr.json", "path to the config file")
-	httpAddress := flag.String("http-address", "", "listen to HTTP on the given address")
-
-	flag.Parse()
-
-	_, err := config.Load(*cfgFlag)
+	path, overrides, err := parseFlags(flag.CommandLine, os.Args[1:])
 	if err != nil {
 		log.Fatal(err)
 	}
 
-	_ = httpAddress
+	_, err = config.Load(path, overrides)
+	if err != nil {
+		log.Fatal(err)
+	}
+}
+
+// parseFlags defines the command-line flags in the given flag set and parses
+// them from args. It returns the path to the config file and the settings that
+// override the values from the file.
+func parseFlags(flags *flag.FlagSet, args []string) (string, config.Overrides, error) {
+	var overrides config.Overrides
+
+	path := flags.String("config", "/etc/ratatoskr.json", "path to the config file")
+
+	flags.StringVar(
+		&overrides.HTTPAddress,
+		"http-address",
+		"",
+		"listen to HTTP on the given `address`, overrides the config file",
+	)
+	flags.Func(
+		"log-level",
+		"minimum `level` of log messages: debug, info, warn, or error, overrides the config file",
+		func(value string) error {
+			var level slog.Level
+
+			err := level.UnmarshalText([]byte(value))
+			if err != nil {
+				return fmt.Errorf("failed to parse the log level: %w", err)
+			}
+
+			overrides.LogLevel = &level
+
+			return nil
+		},
+	)
+
+	err := flags.Parse(args)
+	if err != nil {
+		return "", config.Overrides{}, fmt.Errorf("failed to parse the command-line flags: %w", err)
+	}
+
+	return *path, overrides, nil
 }

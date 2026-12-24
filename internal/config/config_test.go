@@ -6,26 +6,136 @@ package config //nolint:testpackage // exercise configuration validation directl
 
 import (
 	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
-const testUsername = "user"
+const (
+	testUsername = "user"
+	testAddress  = "127.0.0.1:8080"
+	testLoopback = "127.0.0.1"
+	testSMTPKey  = "smtp"
+	testEnv      = "RATATOSKR_TEST_SMTP_PASSWORD"
+)
+
+// fullConfig is a complete config file that uses every setting.
+const fullConfig = `{
+  "httpAddress": "127.0.0.1:8080",
+  "trustedProxies": ["127.0.0.1", "::1", "10.0.0.0/8"],
+  "logLevel": "debug",
+  "bodyMaxBytes": 65536,
+  "rateLimit": {"perIpPerEndpoint": 5, "window": "1m"},
+  "smtp": {
+    "host": "smtp.example.com",
+    "port": 587,
+    "tlsMode": "starttls",
+    "username": "user",
+    "passwordEnv": "RATATOSKR_TEST_SMTP_PASSWORD",
+    "timeout": "10s"
+  },
+  "endpoints": {
+    "contact": {
+      "token": "contact-token",
+      "allowedOrigins": ["https://example.com", "https://www.example.com"],
+      "from": "Example <noreply@example.com>",
+      "to": ["info@example.com"],
+      "replyToMember": "email",
+      "subjectTemplate": "Message from {{ .name }}",
+      "textTemplate": "templates/contact.txt",
+      "members": {
+        "name": {"type": "string", "required": true},
+        "email": {"type": "string", "required": true},
+        "message": {"type": "string", "required": true},
+        "consent": {"type": "bool", "required": true},
+        "website": {"type": "string", "honeypot": true}
+      }
+    },
+    "rental": {
+      "token": "rental-token",
+      "allowedOrigins": ["https://rental.example.com"],
+      "from": "noreply@example.com",
+      "to": ["rental@example.com"],
+      "replyToMember": "email",
+      "subjectTemplate": "Rental request",
+      "textTemplate": "templates/rental.txt",
+      "htmlTemplate": "templates/rental.html",
+      "bodyMaxBytes": 131072,
+      "rateLimit": {"perIpPerEndpoint": 2, "window": "1m30s"},
+      "members": {
+        "email": {"type": "string", "required": true},
+        "rentalItems": {
+          "type": "objects",
+          "members": {
+            "count": {"type": "int", "required": true},
+            "name": {"type": "string", "required": true}
+          }
+        }
+      }
+    }
+  }
+}`
 
 //nolint:exhaustruct_v5 // test fixture uses defaults for unrelated settings
 func validConfig() Config {
 	return Config{
-		HTTPAddress: "127.0.0.1:8080", BodyMaxBytes: 1024,
+		HTTPAddress: testAddress, BodyMaxBytes: 1024,
 		SMTP:      &SMTP{Host: "smtp.example.com"},
 		RateLimit: RateLimit{PerIPPerEndpoint: 10, Window: 60000000000},
 		Endpoints: map[string]Endpoint{
 			"notify": {
+				Token:           "test-token",
 				SubjectTemplate: "Hello", TextTemplate: "message.txt",
 				From: "Sender <sender@example.com>", To: []string{"recipient@example.com"},
+				AllowedOrigins: []string{"https://example.com"},
 			},
 		},
 	}
+}
+
+// writeConfig writes a config file with the given contents and returns its
+// path.
+func writeConfig(t *testing.T, data string) string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "config.json")
+
+	err := os.WriteFile(path, []byte(data), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return path
+}
+
+// loadWith loads a valid config with the given top-level setting replaced. The
+// value is raw JSON, and the setting is removed if the value is empty.
+func loadWith(t *testing.T, key, value string, overrides Overrides) (*Config, error) {
+	t.Helper()
+
+	raw := map[string]json.RawMessage{
+		"httpAddress":  json.RawMessage(`"127.0.0.1:8080"`),
+		"bodyMaxBytes": json.RawMessage(`1024`),
+		"rateLimit":    json.RawMessage(`{"perIpPerEndpoint": 10, "window": "1m"}`),
+		testSMTPKey:    json.RawMessage(`{"host": "smtp.example.com"}`),
+	}
+
+	raw[key] = json.RawMessage(value)
+	if value == "" {
+		delete(raw, key)
+	}
+
+	data, err := json.Marshal(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return Load(writeConfig(t, string(data)), overrides)
 }
 
 func TestSMTPDefaults(t *testing.T) {
@@ -59,6 +169,16 @@ func TestInvalidMailConfiguration(t *testing.T) {
 		"unencrypted credentials": func(c *Config) {
 			c.SMTP.TLSMode, c.SMTP.Username, c.SMTP.Password = "none", testUsername, "secret"
 		},
+		"missing token": func(c *Config) {
+			ep := c.Endpoints["notify"]
+			ep.Token = ""
+			c.Endpoints["notify"] = ep
+		},
+		"blank token": func(c *Config) {
+			ep := c.Endpoints["notify"]
+			ep.Token = " "
+			c.Endpoints["notify"] = ep
+		},
 		"missing sender": func(c *Config) {
 			ep := c.Endpoints["notify"]
 			ep.From = ""
@@ -77,6 +197,21 @@ func TestInvalidMailConfiguration(t *testing.T) {
 		"missing body": func(c *Config) {
 			ep := c.Endpoints["notify"]
 			ep.TextTemplate = ""
+			c.Endpoints["notify"] = ep
+		},
+		"missing origins": func(c *Config) {
+			ep := c.Endpoints["notify"]
+			ep.AllowedOrigins = nil
+			c.Endpoints["notify"] = ep
+		},
+		"empty origins": func(c *Config) {
+			ep := c.Endpoints["notify"]
+			ep.AllowedOrigins = []string{}
+			c.Endpoints["notify"] = ep
+		},
+		"wildcard origin": func(c *Config) {
+			ep := c.Endpoints["notify"]
+			ep.AllowedOrigins = []string{"*"}
 			c.Endpoints["notify"] = ep
 		},
 		"invalid reply member": func(c *Config) {
@@ -132,7 +267,9 @@ func TestLoadResolvesTemplatePaths(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	loaded, err := Load(path)
+	var overrides Overrides
+
+	loaded, err := Load(path, overrides)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,8 +283,387 @@ func TestLoadResolvesTemplatePaths(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err = Load(path)
+	_, err = Load(path, overrides)
 	if err == nil {
 		t.Fatal("accepted trailing JSON")
+	}
+}
+
+func TestLoadFullConfig(t *testing.T) {
+	t.Setenv(testEnv, "hunter2")
+
+	var overrides Overrides
+
+	cfg, err := Load(writeConfig(t, fullConfig), overrides)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if cfg.SMTP.Password != "hunter2" {
+		t.Error("password was not resolved from the environment")
+	}
+
+	if cfg.LogLevel != slog.LevelDebug {
+		t.Errorf("unexpected log level: %v", cfg.LogLevel)
+	}
+
+	if time.Duration(cfg.RateLimit.Window) != time.Minute || time.Duration(cfg.SMTP.Timeout) != 10*time.Second {
+		t.Errorf("unexpected durations: %v, %v", cfg.RateLimit.Window, cfg.SMTP.Timeout)
+	}
+
+	rental := cfg.Endpoints["rental"]
+	if time.Duration(rental.RateLimit.Window) != 90*time.Second {
+		t.Errorf("unexpected endpoint window: %v", rental.RateLimit.Window)
+	}
+
+	items := rental.Members["rentalItems"]
+	if items.Type != MemberTypeObjects || items.Members["count"].Type != MemberTypeInt ||
+		items.Members["name"].Type != MemberTypeString {
+		t.Errorf("unexpected rentalItems: %#v", items)
+	}
+}
+
+func TestLoadInvalidDuration(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct{ value, want string }{
+		"empty string":   {`""`, `invalid duration ""`},
+		"missing unit":   {`"60"`, `invalid duration "60"`},
+		"not a duration": {`"soon"`, `invalid duration "soon"`},
+		"number":         {`60`, "rateLimit.window"},
+		"object":         {`{}`, "rateLimit.window"},
+		"zero":           {`"0s"`, "greater than zero"},
+		"negative":       {`"-1m"`, "greater than zero"},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var overrides Overrides
+
+			_, err := loadWith(t, "rateLimit", `{"perIpPerEndpoint": 10, "window": `+test.value+`}`, overrides)
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("expected an error containing %q, got: %v", test.want, err)
+			}
+		})
+	}
+}
+
+func TestMembers(t *testing.T) {
+	t.Parallel()
+
+	const nested = `{"count": {"type": "int", "required": true}, "name": {"type": "string"}, "new": {"type": "bool"}}`
+
+	const objects = `{"items": {"type": "objects", "members": ` + nested + `}}`
+
+	tests := map[string]struct {
+		members string
+		replyTo string
+		valid   bool
+	}{
+		"objects": {objects, "", true},
+		"required objects": {
+			`{"items": {"type": "objects", "required": true, "members": ` + nested + `}}`, "", true,
+		},
+		"string replyTo":          {`{"email": {"type": "string"}}`, "email", true},
+		"objects without members": {`{"items": {"type": "objects"}}`, "", false},
+		"objects, empty members":  {`{"items": {"type": "objects", "members": {}}}`, "", false},
+		"objects as honeypot": {
+			`{"items": {"type": "objects", "honeypot": true, "members": ` + nested + `}}`, "", false,
+		},
+		"members on string":       {`{"name": {"type": "string", "members": ` + nested + `}}`, "", false},
+		"members on int":          {`{"name": {"type": "int", "members": ` + nested + `}}`, "", false},
+		"members on bool":         {`{"name": {"type": "bool", "members": ` + nested + `}}`, "", false},
+		"empty members on string": {`{"name": {"type": "string", "members": {}}}`, "", false},
+		"nested objects": {
+			`{"b": {"type": "objects", "members": {"a": {"type": "objects", "members": ` + nested + `}}}}`, "", false,
+		},
+		"nested members on string": {
+			`{"b": {"type": "objects", "members": {"a": {"type": "string", "members": ` + nested + `}}}}`, "", false,
+		},
+		"nested honeypot": {
+			`{"items": {"type": "objects", "members": {"a": {"type": "string", "honeypot": true}}}}`, "", false,
+		},
+		"nested missing type": {`{"items": {"type": "objects", "members": {"a": {}}}}`, "", false},
+		"nested empty name":   {`{"items": {"type": "objects", "members": {"": {"type": "string"}}}}`, "", false},
+		"unknown type":        {`{"name": {"type": "float"}}`, "", false},
+		"objects replyTo":     {objects, "items", false},
+		"nested replyTo":      {objects, "name", false},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var overrides Overrides
+
+			_, err := loadWith(t, "endpoints", `{"notify": {
+				"token": "test-token",
+				"subjectTemplate": "Hello",
+				"textTemplate": "message.txt",
+				"from": "sender@example.com",
+				"to": ["recipient@example.com"],
+				"allowedOrigins": ["https://example.com"],
+				"replyToMember": "`+test.replyTo+`",
+				"members": `+test.members+`
+			}}`, overrides)
+			if test.valid && err != nil {
+				t.Fatal(err)
+			}
+
+			if !test.valid && !errors.Is(err, errEndpoint) {
+				t.Fatalf("expected an endpoint error, got: %v", err)
+			}
+		})
+	}
+}
+
+func TestLoadHTTPAddress(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct{ file, override, want string }{
+		"file":                 {`"127.0.0.1:8080"`, "", testAddress},
+		"override":             {`"127.0.0.1:80"`, ":9090", ":9090"},
+		"override only":        {"", "localhost:9090", "localhost:9090"},
+		"override of invalid":  {`"invalid"`, "[::1]:9090", "[::1]:9090"},
+		"missing":              {"", "", ""},
+		"empty":                {`""`, "", ""},
+		"invalid override":     {`"127.0.0.1:8080"`, "invalid", ""},
+		"invalid file":         {`"invalid"`, "", ""},
+		"missing port in file": {`"127.0.0.1:"`, "", ""},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg, err := loadWith(t, "httpAddress", test.file, Overrides{HTTPAddress: test.override, LogLevel: nil})
+			if test.want == "" {
+				if !errors.Is(err, ErrHTTPAddress) {
+					t.Fatalf("expected ErrHTTPAddress, got: %v", err)
+				}
+
+				return
+			}
+
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if cfg.HTTPAddress != test.want {
+				t.Fatalf("got %q, want %q", cfg.HTTPAddress, test.want)
+			}
+		})
+	}
+}
+
+func TestValidateHTTPAddress(t *testing.T) {
+	t.Parallel()
+
+	for address, valid := range map[string]bool{
+		":8080":                 true,
+		"0.0.0.0:80":            true,
+		"[::]:65535":            true,
+		"[fe80::1%en0]:8080":    true,
+		"web-1.example.com:80":  true,
+		"":                      false,
+		"8080":                  false,
+		":0":                    false,
+		":65536":                false,
+		":-1":                   false,
+		":http":                 false,
+		"::1:8080":              false,
+		"256.0.0.1:8080":        false,
+		"*:8080":                false,
+		"local host:8080":       false,
+		"-host:8080":            false,
+		"example..com:8080":     false,
+		"http://localhost:8080": false,
+	} {
+		t.Run(address, func(t *testing.T) {
+			t.Parallel()
+
+			err := validateHTTPAddress(address)
+			if (err == nil) != valid {
+				t.Fatalf("valid = %t, got error: %v", valid, err)
+			}
+		})
+	}
+}
+
+func TestTrustedProxies(t *testing.T) {
+	t.Parallel()
+
+	var overrides Overrides
+
+	cfg, err := loadWith(t, "trustedProxies", `["127.0.0.1", "::1", "10.0.0.0/8", "2001:db8::/32"]`, overrides)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for address, want := range map[string]bool{
+		testLoopback:       true,
+		"::ffff:127.0.0.1": true,
+		"127.0.0.2":        false,
+		"::1":              true,
+		"10.20.30.40":      true,
+		"11.0.0.1":         false,
+		"2001:db8::1":      true,
+		"2001:db9::1":      false,
+	} {
+		if got := cfg.TrustedProxies.Contains(netip.MustParseAddr(address)); got != want {
+			t.Errorf("Contains(%s) = %t, want %t", address, got, want)
+		}
+	}
+}
+
+func TestEmptyTrustedProxies(t *testing.T) {
+	t.Parallel()
+
+	for name, value := range map[string]string{"missing": "", "null": "null", "empty": "[]"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var overrides Overrides
+
+			cfg, err := loadWith(t, "trustedProxies", value, overrides)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			for _, address := range []string{testLoopback, "::1"} {
+				if cfg.TrustedProxies.Contains(netip.MustParseAddr(address)) {
+					t.Errorf("%s is trusted without configuration", address)
+				}
+			}
+		})
+	}
+}
+
+func TestInvalidTrustedProxies(t *testing.T) {
+	t.Parallel()
+
+	for name, value := range map[string]string{
+		"hostname":          `["localhost"]`,
+		"empty entry":       `[""]`,
+		"with port":         `["127.0.0.1:80"]`,
+		"prefix too long":   `["10.0.0.0/33"]`,
+		"host bits set":     `["10.0.0.1/8"]`,
+		"zone":              `["fe80::1%en0"]`,
+		"mapped address":    `["::ffff:127.0.0.1"]`,
+		"mapped range":      `["::ffff:10.0.0.0/104"]`,
+		"second is invalid": `["127.0.0.1", "invalid"]`,
+		"not an array":      `"127.0.0.1"`,
+		"not strings":       `[1]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var overrides Overrides
+
+			_, err := loadWith(t, "trustedProxies", value, overrides)
+			if !errors.Is(err, errTrustedProxies) {
+				t.Fatalf("expected a trustedProxies error, got: %v", err)
+			}
+		})
+	}
+}
+
+func TestLoadLogLevel(t *testing.T) {
+	t.Parallel()
+
+	info, warn := slog.LevelInfo, slog.LevelWarn
+
+	tests := map[string]struct {
+		override *slog.Level
+		file     string
+		want     slog.Level
+	}{
+		"default":          {nil, "", slog.LevelInfo},
+		"file":             {nil, `"error"`, slog.LevelError},
+		"override":         {&warn, `"error"`, slog.LevelWarn},
+		"override to info": {&info, `"debug"`, slog.LevelInfo},
+		"override only":    {&warn, "", slog.LevelWarn},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg, err := loadWith(t, "logLevel", test.file, Overrides{LogLevel: test.override, HTTPAddress: ""})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if cfg.LogLevel != test.want {
+				t.Fatalf("got %v, want %v", cfg.LogLevel, test.want)
+			}
+		})
+	}
+
+	var overrides Overrides
+
+	_, err := loadWith(t, "logLevel", `"loud"`, overrides)
+	if err == nil || !strings.Contains(err.Error(), "loud") {
+		t.Fatalf("expected an error naming the invalid level, got: %v", err)
+	}
+}
+
+func TestMissingPasswordEnv(t *testing.T) {
+	check := func(t *testing.T) {
+		t.Helper()
+
+		var overrides Overrides
+
+		_, err := loadWith(t, testSMTPKey, `{"host": "h", "username": "user", "passwordEnv": "`+testEnv+`"}`, overrides)
+		if !errors.Is(err, errSMTP) || !strings.Contains(err.Error(), testEnv) {
+			t.Fatalf("expected an SMTP error naming the variable, got: %v", err)
+		}
+	}
+
+	t.Run("empty", func(t *testing.T) {
+		t.Setenv(testEnv, "")
+		check(t)
+	})
+	t.Run("unset", func(t *testing.T) {
+		// Setenv restores the original state of the variable after the test.
+		t.Setenv(testEnv, "")
+
+		err := os.Unsetenv(testEnv)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		check(t)
+	})
+}
+
+//nolint:paralleltest // subtests cannot be parallel after setting an environment variable
+func TestErrorsDoNotContainSecrets(t *testing.T) {
+	const secret = "31337"
+
+	t.Setenv(testEnv, secret)
+
+	for name, test := range map[string]struct{ key, value string }{
+		"conflicting passwords": {
+			testSMTPKey, `{"host": "h", "username": "user", "password": "31337", "passwordEnv": "` + testEnv + `"}`,
+		},
+		"missing username": {testSMTPKey, `{"host": "h", "password": "31337"}`},
+		"unencrypted password from environment": {
+			testSMTPKey, `{"host": "h", "username": "user", "tlsMode": "none", "passwordEnv": "` + testEnv + `"}`,
+		},
+		"password of wrong type": {testSMTPKey, `{"host": "h", "username": "user", "password": 31337}`},
+		"token of wrong type":    {"endpoints", `{"notify": {"token": 31337}}`},
+		"invalid endpoint":       {"endpoints", `{"notify": {"token": "31337"}}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var overrides Overrides
+
+			_, err := loadWith(t, test.key, test.value, overrides)
+			if err == nil {
+				t.Fatal("accepted invalid config")
+			}
+
+			if strings.Contains(err.Error(), secret) {
+				t.Fatalf("error contains the secret: %v", err)
+			}
+		})
 	}
 }
