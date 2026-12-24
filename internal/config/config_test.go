@@ -5,7 +5,8 @@
 package config //nolint:testpackage // exercise configuration validation directly
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"log/slog"
 	"net/netip"
@@ -118,14 +119,14 @@ func writeConfig(t *testing.T, data string) string {
 func loadWith(t *testing.T, key, value string, overrides Overrides) (*Config, error) {
 	t.Helper()
 
-	raw := map[string]json.RawMessage{
-		"httpAddress":  json.RawMessage(`"127.0.0.1:8080"`),
-		"bodyMaxBytes": json.RawMessage(`1024`),
-		"rateLimit":    json.RawMessage(`{"perIpPerEndpoint": 10, "window": "1m"}`),
-		testSMTPKey:    json.RawMessage(`{"host": "smtp.example.com"}`),
+	raw := map[string]jsontext.Value{
+		"httpAddress":  jsontext.Value(`"127.0.0.1:8080"`),
+		"bodyMaxBytes": jsontext.Value(`1024`),
+		"rateLimit":    jsontext.Value(`{"perIpPerEndpoint": 10, "window": "1m"}`),
+		testSMTPKey:    jsontext.Value(`{"host": "smtp.example.com"}`),
 	}
 
-	raw[key] = json.RawMessage(value)
+	raw[key] = jsontext.Value(value)
 	if value == "" {
 		delete(raw, key)
 	}
@@ -323,6 +324,31 @@ func TestLoadFullConfig(t *testing.T) {
 	}
 }
 
+func TestLoadInvalidJSON(t *testing.T) {
+	t.Parallel()
+
+	for name, test := range map[string]struct{ data, want string }{
+		"empty file":         {"", "unexpected EOF"},
+		"not an object":      {`[]`, "JSON array"},
+		"trailing value":     {`{} {}`, "after top-level value"},
+		"unknown name":       {`{"unknown": 1}`, `"unknown"`},
+		"wrong case":         {`{"HTTPAddress": ":8080"}`, `"HTTPAddress"`},
+		"duplicate name":     {`{"httpAddress": ":8080", "httpAddress": ":9090"}`, "duplicate"},
+		"duplicate endpoint": {`{"endpoints": {"notify": {}, "notify": {}}}`, "duplicate"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var overrides Overrides
+
+			_, err := Load(writeConfig(t, test.data), overrides)
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("expected an error containing %q, got: %v", test.want, err)
+			}
+		})
+	}
+}
+
 func TestLoadInvalidDuration(t *testing.T) {
 	t.Parallel()
 
@@ -330,8 +356,8 @@ func TestLoadInvalidDuration(t *testing.T) {
 		"empty string":   {`""`, `invalid duration ""`},
 		"missing unit":   {`"60"`, `invalid duration "60"`},
 		"not a duration": {`"soon"`, `invalid duration "soon"`},
-		"number":         {`60`, "rateLimit.window"},
-		"object":         {`{}`, "rateLimit.window"},
+		"number":         {`60`, "/rateLimit/window"},
+		"object":         {`{}`, "/rateLimit/window"},
 		"zero":           {`"0s"`, "greater than zero"},
 		"negative":       {`"-1m"`, "greater than zero"},
 	}
@@ -633,6 +659,30 @@ func TestMissingPasswordEnv(t *testing.T) {
 
 		check(t)
 	})
+}
+
+func TestSyntaxErrorsDoNotContainSecrets(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct{ path, data string }{
+		{"/smtp/password", `{"smtp": {"password": "\ud80031337"}}`},
+		{"/endpoints/notify/token", `{"endpoints": {"notify": {"token": "\ud80031337"}}}`},
+	} {
+		t.Run(test.path, func(t *testing.T) {
+			t.Parallel()
+
+			var overrides Overrides
+
+			_, err := Load(writeConfig(t, test.data), overrides)
+			if err == nil || !strings.Contains(err.Error(), test.path) {
+				t.Fatalf("expected an error naming %q, got: %v", test.path, err)
+			}
+
+			if strings.Contains(err.Error(), "313") {
+				t.Fatalf("error contains a part of the secret: %v", err)
+			}
+		})
+	}
 }
 
 //nolint:paralleltest // subtests cannot be parallel after setting an environment variable

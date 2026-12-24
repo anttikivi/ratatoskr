@@ -6,11 +6,10 @@
 package config
 
 import (
-	"bytes"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"net/mail"
@@ -57,7 +56,7 @@ type MemberType string
 // TrustedProxies is a list of the IP address ranges of trusted reverse proxies.
 // In JSON, it is an array of strings that are either single IP addresses or
 // CIDR ranges.
-type TrustedProxies []netip.Prefix
+type TrustedProxies []netip.Prefix //nolint:recvcheck // only unmarshaling needs a pointer receiver
 
 // Overrides contains the settings from the command line that take precedence
 // over the values in the config file.
@@ -169,18 +168,9 @@ func Load(path string, overrides Overrides) (*Config, error) {
 
 	var cfg Config
 
-	dec := json.NewDecoder(bytes.NewReader(data))
-
-	dec.DisallowUnknownFields()
-
-	err = dec.Decode(&cfg)
+	err = json.Unmarshal(data, &cfg, json.RejectUnknownMembers(true))
 	if err != nil {
-		return nil, fmt.Errorf("failed to decode the config file: %w", err)
-	}
-
-	err = dec.Decode(new(any))
-	if !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("%w: expected exactly one JSON object", errConfig)
+		return nil, fmt.Errorf("failed to decode the config file: %w", redactSyntaxError(err))
 	}
 
 	for name := range cfg.Endpoints {
@@ -244,11 +234,11 @@ func (p TrustedProxies) Contains(addr netip.Addr) bool {
 	return false
 }
 
-// UnmarshalJSON implements json.Unmarshaler.
-func (p *TrustedProxies) UnmarshalJSON(data []byte) error {
+// UnmarshalJSONFrom implements json.UnmarshalerFrom.
+func (p *TrustedProxies) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 	var entries []string
 
-	err := json.Unmarshal(data, &entries)
+	err := json.UnmarshalDecode(dec, &entries)
 	if err != nil {
 		return fmt.Errorf("%w: expected an array of strings: %w", errTrustedProxies, err)
 	}
@@ -267,6 +257,27 @@ func (p *TrustedProxies) UnmarshalJSON(data []byte) error {
 	*p = proxies
 
 	return nil
+}
+
+// redactSyntaxError removes the details of JSON syntax errors within secrets, as
+// they can quote parts of the secret. Other errors are returned as they are.
+func redactSyntaxError(err error) error {
+	syntaxErr, ok := errors.AsType[*jsontext.SyntacticError](err)
+	if !ok {
+		return err
+	}
+
+	switch syntaxErr.JSONPointer.LastToken() {
+	case "password", "token":
+		return fmt.Errorf(
+			"%w: invalid JSON string within %q after offset %d",
+			errConfig,
+			syntaxErr.JSONPointer,
+			syntaxErr.ByteOffset,
+		)
+	default:
+		return err
+	}
 }
 
 // parseProxy parses a single IP address or a CIDR range.
