@@ -39,10 +39,17 @@ func main() {
 		log.Fatal(err)
 	}
 
-	_, err = config.Load(path, overrides)
+	cfg, err := config.Load(path, overrides)
 	if err != nil {
 		log.Fatal(err)
 	}
+
+	slog.SetDefault(
+		slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{ //nolint:exhaustruct_v5 // use defaults
+			AddSource: false,
+			Level:     cfg.LogLevel,
+		})),
+	)
 }
 
 // parseFlags defines the command-line flags in the given flag set and parses
