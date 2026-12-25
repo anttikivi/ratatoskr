@@ -9,12 +9,17 @@ VERSION =
 
 GOFLAGS =
 
+OUTPUT =
+
+DIST_ARCHS = amd64 arm64
+
 GCI_VERSION = 0.14.0
 GO_LICENSES_VERSION = 2.0.1
 GOFUMPT_VERSION = 0.12.0
 GOLANGCI_LINT_VERSION = 2.15.0
 GOLINES_VERSION = 0.13.0
 REUSE_VERSION = 6.3.0
+UV_VERSION = 0.14.0
 VERSOLVE_VERSION = 0.5.0
 
 VERSOLVE_SHA256_AARCH64 = 37847307f0cf227df7d6d9d1e86b5b6ef6199f8afad8ac348b90de2e836b6bc6
@@ -26,6 +31,14 @@ GO_MODULE = github.com/anttikivi/ratatoskr
 
 GO = go
 RM = rm -f
+
+RESOLVE_VERSION = \
+	version="$(VERSION)"; \
+	if [ -z "$${version}" ]; then \
+		versolve=versolve; \
+		if [ "$$(uname -s)" = Linux ]; then versolve=./bin/versolve; fi; \
+		version="$$("$${versolve}" --tag-prefix v --default-branch master $${VERSOLVE_BRANCH:+--branch "$${VERSOLVE_BRANCH}"})" || exit 1; \
+	fi
 
 # Default target
 all: build
@@ -56,21 +69,47 @@ tidy: FORCE bin/gci bin/gofumpt bin/golines
 	./bin/gofumpt -extra -l -w .
 
 build: FORCE versolve
-	@version="$(VERSION)"; \
-	if [ -z "$${version}" ]; then \
-		versolve=versolve; \
-		if [ "$$(uname -s)" = Linux ]; then versolve=./bin/versolve; fi; \
-		version="$$("$${versolve}" --tag-prefix v --default-branch master)" || exit 1; \
-	fi; \
+	@$(RESOLVE_VERSION); \
 	\
 	revision="$$(git rev-parse HEAD)" || exit 1; \
 	ldflags="-X $(GO_MODULE)/internal/version.BuildVersion=$${version} -X $(GO_MODULE)/internal/version.Revision=$${revision}"; \
 	\
-	"$(GO)" build $(GOFLAGS) -ldflags "$${ldflags}" -o ratatoskr$$(go env GOEXE) .
+	output="$(OUTPUT)"; \
+	if [ -z "$${output}" ]; then output="ratatoskr$$("$(GO)" env GOEXE)"; fi; \
+	\
+	"$(GO)" build $(GOFLAGS) -ldflags "$${ldflags}" -o "$${output}" .
+
+dist: FORCE bin/go-licenses versolve
+	@if [ -e dist ]; then echo "dist already exists, remove it first" >&2; exit 1; fi
+	@set -e; \
+	$(RESOLVE_VERSION); \
+	\
+	for arch in $(DIST_ARCHS); do \
+		name="ratatoskr-$${version%%+*}-linux-$${arch}"; \
+		dir="dist/build/$${name}"; \
+		licenses="$${dir}/third-party-licenses"; \
+		\
+		echo "packaging $${name}"; \
+		mkdir -p "$${dir}"; \
+		export CGO_ENABLED=0 GOOS=linux GOARCH="$${arch}"; \
+		$(MAKE) build VERSION="$${version}" GOFLAGS="$(GOFLAGS) -trimpath" OUTPUT="$${dir}/ratatoskr"; \
+		\
+		cp LICENSE "$${dir}/LICENSE"; \
+		./bin/go-licenses save . --ignore $(GO_MODULE) --save_path "$${licenses}"; \
+		mkdir "$${licenses}/go"; \
+		cp "$$("$(GO)" env GOROOT)/LICENSE" "$${licenses}/go/LICENSE"; \
+		chmod -R u=rwX,go=rX "$${dir}"; \
+		\
+		COPYFILE_DISABLE=1 tar --no-xattrs --owner=0 --group=0 --numeric-owner \
+			-C "$${dir}" -czf "dist/$${name}.tar.gz" ratatoskr LICENSE third-party-licenses; \
+	done; \
+	\
+	cd dist; \
+	sha256sum ratatoskr-*.tar.gz >sha256sums.txt
 
 clean: FORCE
 	rm -f ratatoskr$$("$(GO)" env GOEXE)
-	rm -rf bin
+	rm -rf bin dist
 
 # TOOL INSTALLS
 

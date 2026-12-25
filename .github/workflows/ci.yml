@@ -7,7 +7,14 @@ name: ci
 
 on:
   push:
+    branches: ["**"]
   pull_request:
+  workflow_call:
+    inputs:
+      version:
+        description: Version of the release archives, resolved from Git if empty
+        type: string
+        default: ""
   workflow_dispatch:
 
 concurrency:
@@ -33,7 +40,9 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version-file: go.mod
-      - run: make build GOFLAGS="-v"
+      - env:
+          VERSOLVE_BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: make build GOFLAGS="-v"
 
   lint:
     runs-on: ubuntu-latest
@@ -43,12 +52,19 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version-file: go.mod
-      - run: |
-          GOLANGCI_LINT_VERSION="$(grep '^GOLANGCI_LINT_VERSION' Makefile | cut -d '=' -f2 | xargs)"
-          echo "GOLANGCI_LINT_VERSION=${GOLANGCI_LINT_VERSION}" >> "${GITHUB_ENV}"
-      - uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6
+      - id: uv
+        run: |
+          UV_VERSION="$(grep '^UV_VERSION' Makefile | cut -d '=' -f2 | xargs)"
+          echo "version=${UV_VERSION}" >> "${GITHUB_OUTPUT}"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
-          version: v${{ env.GOLANGCI_LINT_VERSION }}
+          version: ${{ steps.uv.outputs.version }}
+          enable-cache: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: bin/vendor
+          key: lint-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Makefile', 'go.mod') }}
+      - run: make lint
 
   test:
     runs-on: ${{ matrix.os }}
@@ -63,4 +79,67 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version-file: go.mod
-      - run: make test GOFLAGS="-v"
+      - run: make test GOFLAGS="-v -race"
+
+  package:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+          cache: ${{ inputs.version == '' }}
+      - env:
+          VERSION: ${{ inputs.version }}
+          VERSOLVE_BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: make dist VERSION="${VERSION}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: dist
+          path: |
+            dist/*.tar.gz
+            dist/sha256sums.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  # Run the packaged binaries on their own architectures.
+  verify:
+    runs-on: ${{ matrix.os }}
+    needs: [package]
+    strategy:
+      matrix:
+        include:
+          - { goos: "linux", goarch: "amd64", os: "ubuntu-24.04" }
+          - { goos: "linux", goarch: "arm64", os: "ubuntu-24.04-arm" }
+      fail-fast: false
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: dist
+      - run: sha256sum -c sha256sums.txt
+      - env:
+          VERSION: ${{ inputs.version }}
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          archive="$(echo ratatoskr-*-"${GOOS}-${GOARCH}.tar.gz")"
+          mkdir extracted
+          tar -xzf "${archive}" -C extracted
+
+          output="$(./extracted/ratatoskr version)"
+          echo "${output}"
+
+          actual="${output#ratatoskr version }"
+          expected="${VERSION}"
+          if [ -z "${expected}" ]; then
+            actual="${actual%%+*}"
+            expected="${archive#ratatoskr-}"
+            expected="${expected%"-${GOOS}-${GOARCH}.tar.gz"}"
+          fi
+
+          if [ "${actual}" != "${expected}" ]; then
+            echo "::error::the version of the binary is '${actual}', expected '${expected}'"
+            exit 1
+          fi
