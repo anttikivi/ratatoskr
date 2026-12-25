@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -178,6 +179,58 @@ func TestSend(t *testing.T) {
 				return strings.Contains(command, "SMTPUTF8")
 			}) {
 				t.Error("asked for SMTPUTF8 without needing it")
+			}
+		})
+	}
+}
+
+func TestSendHeloName(t *testing.T) {
+	t.Parallel()
+
+	hostname, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, test := range map[string]struct{ heloName, want string }{
+		"configured": {"forms.example.com", "EHLO forms.example.com"},
+		"default":    {"", "EHLO " + hostname},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			server := smtptest.New(t, modeSTARTTLS)
+			server.Start(t)
+
+			m, err := New(&config.SMTP{ //nolint:exhaustruct_v5 // use defaults
+				Host:     "127.0.0.1",
+				HeloName: test.heloName,
+				Port:     server.Port(),
+				TLSMode:  modeSTARTTLS,
+				Timeout:  config.Duration(30 * time.Second),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			m.tlsConfig.RootCAs = server.Roots
+
+			err = m.Send(t.Context(), testMessage())
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var got []string
+
+			for _, command := range server.Commands() {
+				if strings.HasPrefix(command, "EHLO") {
+					got = append(got, command)
+				}
+			}
+
+			// The client introduces itself again after STARTTLS.
+			if want := []string{test.want, test.want}; !slices.Equal(got, want) {
+				t.Errorf("got %q, want %q", got, want)
 			}
 		})
 	}

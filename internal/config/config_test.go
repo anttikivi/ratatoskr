@@ -37,6 +37,7 @@ const fullConfig = `{
   "rateLimit": {"perIpPerEndpoint": 5, "window": "1m"},
   "smtp": {
     "host": "smtp.example.com",
+    "heloName": "forms.example.com",
     "port": 587,
     "tlsMode": "starttls",
     "username": "user",
@@ -191,6 +192,32 @@ func TestSMTPHost(t *testing.T) {
 		err := cfg.validate()
 		if (err == nil) != valid || (err != nil && !errors.Is(err, errSMTP)) {
 			t.Errorf("SMTP host %q: valid = %t, got error: %v", host, valid, err)
+		}
+	}
+}
+
+func TestSMTPHeloName(t *testing.T) {
+	t.Parallel()
+
+	for name, valid := range map[string]bool{
+		"":                               true,
+		"forms.example.com":              true,
+		"localhost":                      true,
+		" ":                              false,
+		"forms example.com":              false,
+		"forms.example.com\r\nMAIL FROM": false,
+		"forms.example.com:25":           false,
+		"forms.example.com.":             false,
+		"lähetys.example.com":            false,
+		testLoopback:                     false,
+		"[127.0.0.1]":                    false,
+	} {
+		cfg := validConfig()
+		cfg.SMTP.HeloName = name
+
+		err := cfg.validate()
+		if (err == nil) != valid || (err != nil && !errors.Is(err, errSMTP)) {
+			t.Errorf("HELO name %q: valid = %t, got error: %v", name, valid, err)
 		}
 	}
 }
@@ -397,6 +424,10 @@ func TestLoadFullConfig(t *testing.T) {
 
 	if cfg.SMTP.Password != "hunter2" {
 		t.Error("password was not resolved from the environment")
+	}
+
+	if cfg.SMTP.HeloName != "forms.example.com" {
+		t.Errorf("unexpected HELO name: %q", cfg.SMTP.HeloName)
 	}
 
 	if cfg.LogLevel != slog.LevelDebug {

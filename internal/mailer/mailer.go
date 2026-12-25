@@ -48,8 +48,8 @@ type Message struct {
 // connection, so a Mailer can be used concurrently.
 type Mailer struct {
 	tlsConfig *tls.Config
-	// hostname is the name that the client introduces itself with.
-	hostname string
+	// heloName is the name that the client introduces itself with.
+	heloName string
 	cfg      config.SMTP
 }
 
@@ -65,9 +65,14 @@ type envelope struct {
 // New creates a mailer for the server in cfg, which must come from config.Load.
 // It does not connect to the server.
 func New(cfg *config.SMTP) (*Mailer, error) {
-	hostname, err := os.Hostname()
-	if err != nil {
-		return nil, fmt.Errorf("failed to get the hostname: %w", err)
+	heloName := cfg.HeloName
+	if heloName == "" {
+		var err error
+
+		heloName, err = os.Hostname()
+		if err != nil {
+			return nil, fmt.Errorf("failed to get the hostname: %w", err)
+		}
 	}
 
 	return &Mailer{
@@ -75,7 +80,7 @@ func New(cfg *config.SMTP) (*Mailer, error) {
 			ServerName: cfg.Host,
 			MinVersion: tls.VersionTLS12,
 		},
-		hostname: hostname,
+		heloName: heloName,
 		cfg:      *cfg,
 	}, nil
 }
@@ -149,7 +154,7 @@ func (m *Mailer) openSession(ctx context.Context, conn net.Conn) (*smtp.Client, 
 		return nil, newDeliveryError(ctx, stageGreeting, err)
 	}
 
-	err = client.Hello(m.hostname)
+	err = client.Hello(m.heloName)
 	if err != nil {
 		return nil, newDeliveryError(ctx, stageHello, err)
 	}

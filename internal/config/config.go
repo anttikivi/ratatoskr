@@ -93,7 +93,10 @@ type Config struct {
 
 // SMTP contains the global SMTP configuration for the server to use.
 type SMTP struct {
-	Host     string `json:"host"`
+	Host string `json:"host"`
+	// HeloName is the hostname that the client introduces itself with to the
+	// SMTP server. If it is empty, the hostname of the machine is used.
+	HeloName string `json:"heloName"`
 	Username string `json:"username"`
 	// Password is the password to authenticate with. After loading the config, it
 	// is set regardless of whether the password came from the config file or from
@@ -466,6 +469,10 @@ func (s *SMTP) validate() error {
 		return fmt.Errorf("%w: host must be an IP address or a hostname without a port", errSMTP)
 	}
 
+	if s.HeloName != "" && !isHostname(s.HeloName) {
+		return fmt.Errorf("%w: heloName must be a hostname", errSMTP)
+	}
+
 	if s.TLSMode == "" {
 		s.TLSMode = "starttls"
 	}
@@ -495,6 +502,12 @@ func (s *SMTP) validate() error {
 		return fmt.Errorf("%w: timeout must be positive", errSMTP)
 	}
 
+	return s.validateCredentials()
+}
+
+// validateCredentials checks the username and the source of the password. The
+// TLS mode must already be set.
+func (s *SMTP) validateCredentials() error {
 	if s.Password != "" && s.PasswordEnv != "" {
 		return fmt.Errorf("%w: password and passwordEnv are mutually exclusive", errSMTP)
 	}
