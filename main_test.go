@@ -5,12 +5,168 @@
 package main
 
 import (
+	"bufio"
+	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"log/slog"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
+
+// runMainEnv makes the test binary behave as the program itself, so that the
+// tests can check the exit status.
+const runMainEnv = "RATATOSKR_TEST_RUN_MAIN"
+
+func TestMain(m *testing.M) {
+	if os.Getenv(runMainEnv) != "" {
+		main()
+
+		return
+	}
+
+	m.Run()
+}
+
+// newProgram returns a command that runs the program with a valid config that
+// listens on the address.
+func newProgram(t *testing.T, address string) *exec.Cmd {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "config.json")
+
+	err := os.WriteFile(path, fmt.Appendf(nil, `{
+  "httpAddress": %q,
+  "logLevel": "error",
+  "bodyMaxBytes": 1024,
+  "rateLimit": {"perIpPerEndpoint": 5, "window": "1m"},
+  "smtp": {"host": "smtp.example.com"},
+  "endpoints": {
+    "contact": {
+      "token": "test-token",
+      "allowedOrigins": ["https://example.com"],
+      "from": "sender@example.com",
+      "to": ["recipient@example.com"],
+      "subjectTemplate": "Hello",
+      "textTemplate": "message.txt"
+    }
+  }
+}`, address), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The timeout only stops a program that hangs.
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	t.Cleanup(cancel)
+
+	cmd := exec.CommandContext(ctx, executable, "-config", path) //nolint:gosec // runs the test binary itself
+
+	cmd.Env = append(os.Environ(), runMainEnv+"=1")
+
+	return cmd
+}
+
+// listen returns a listener on a free local port.
+func listen(t *testing.T) net.Listener {
+	t.Helper()
+
+	var listenConfig net.ListenConfig
+
+	listener, err := listenConfig.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return listener
+}
+
+func TestProgramFailsIfPortIsTaken(t *testing.T) {
+	t.Parallel()
+
+	listener := listen(t)
+	defer listener.Close()
+
+	output, err := newProgram(t, listener.Addr().String()).CombinedOutput()
+
+	exitErr, ok := errors.AsType[*exec.ExitError](err)
+	if !ok || exitErr.ExitCode() != 1 {
+		t.Errorf("expected exit status 1, got: %v", err)
+	}
+
+	// The failure must be logged even with the log level "error".
+	if !strings.Contains(string(output), "address already in use") {
+		t.Errorf("the failure was not logged: %s", output)
+	}
+}
+
+func TestProgramExitsCleanlyOnSignal(t *testing.T) {
+	t.Parallel()
+
+	for _, sig := range []os.Signal{syscall.SIGINT, syscall.SIGTERM} {
+		t.Run(sig.String(), func(t *testing.T) {
+			t.Parallel()
+
+			// The config does not allow port 0, so reserve a port and free it.
+			listener := listen(t)
+			address := listener.Addr().String()
+
+			err := listener.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			cmd := newProgram(t, address)
+			cmd.Args = append(cmd.Args, "-log-level", "info")
+
+			stdout, err := cmd.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			err = cmd.Start()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var output strings.Builder
+
+			lines := bufio.NewScanner(stdout)
+			for lines.Scan() {
+				output.WriteString(lines.Text() + "\n")
+
+				if strings.Contains(lines.Text(), "listening for HTTP") {
+					err = cmd.Process.Signal(sig)
+					if err != nil {
+						t.Error(err)
+					}
+				}
+			}
+
+			err = cmd.Wait()
+			if err != nil {
+				t.Errorf("expected exit status 0, got: %v", err)
+			}
+
+			if !strings.Contains(output.String(), "shutdown complete") {
+				t.Errorf("the shutdown was not logged: %s", &output)
+			}
+		})
+	}
+}
 
 func newFlagSet() *flag.FlagSet {
 	flags := flag.NewFlagSet("ratatoskr", flag.ContinueOnError)

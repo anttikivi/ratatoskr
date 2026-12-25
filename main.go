@@ -18,7 +18,6 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
 	"github.com/anttikivi/ratatoskr/internal/config"
 	"github.com/anttikivi/ratatoskr/internal/server"
@@ -26,6 +25,10 @@ import (
 )
 
 var errUnexpectedArgument = errors.New("unexpected positional argument")
+
+// unavailableSubmitter fails every submission. It is a placeholder until
+// sending emails is implemented.
+type unavailableSubmitter struct{}
 
 func main() {
 	ctx := context.Background()
@@ -51,45 +54,58 @@ func main() {
 		log.Fatal(err)
 	}
 
-	slog.SetDefault(
-		slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{ //nolint:exhaustruct_v5 // use defaults
-			AddSource: false,
-			Level:     cfg.LogLevel,
-		})),
-	)
-
-	srv, err := server.New(cfg)
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	errCh := make(chan error, 1)
-
-	go func() {
-		slog.InfoContext(ctx, "running the server")
-
-		errCh <- srv.Run()
-	}()
+	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{ //nolint:exhaustruct_v5 // use defaults
+		AddSource: false,
+		Level:     cfg.LogLevel,
+	}))
+	slog.SetDefault(logger)
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 
+	err = run(ctx, server.New(cfg, unavailableSubmitter{}, logger), sigCh)
+	if err != nil {
+		os.Exit(1)
+	}
+}
+
+// Submit implements server.Submitter.
+func (unavailableSubmitter) Submit(context.Context, string, *config.Endpoint, []byte) error {
+	return server.ErrUnavailable
+}
+
+// run runs the server until it fails or a signal is received and then shuts it
+// down. It logs and returns an error only if the server failed, not if requests
+// were still in progress when the shutdown timed out.
+func run(ctx context.Context, srv *server.Server, sigCh <-chan os.Signal) error {
+	errCh := make(chan error, 1)
+
+	go func() {
+		errCh <- srv.Run(ctx)
+	}()
+
+	var runErr error
+
 	select {
 	case sig := <-sigCh:
 		slog.InfoContext(ctx, "signal received", "signal", sig.String())
-	case err = <-errCh:
-		slog.ErrorContext(ctx, "server runner returned error", "error", err.Error())
+	case runErr = <-errCh:
+		if runErr != nil {
+			slog.ErrorContext(ctx, "server failed", "error", runErr)
+		}
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	shutdownCtx, cancel := context.WithTimeout(ctx, srv.ShutdownTimeout())
 	defer cancel()
 
-	err = srv.Shutdown(ctx)
+	err := srv.Shutdown(shutdownCtx)
 	if err != nil {
-		log.Fatal(err)
+		slog.ErrorContext(ctx, "shutdown incomplete", "error", err)
+	} else {
+		slog.InfoContext(ctx, "shutdown complete")
 	}
 
-	slog.InfoContext(ctx, "shutdown complete")
+	return runErr
 }
 
 // parseFlags defines the command-line flags in the given flag set and parses
