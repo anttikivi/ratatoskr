@@ -38,6 +38,7 @@ linters:
           allow:
             - $gostd
             - github.com/anttikivi/ratatoskr
+            - github.com/wneessen/go-mail
     errcheck:
       check-type-assertions: true
       check-blank: true

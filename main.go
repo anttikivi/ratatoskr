@@ -20,15 +20,13 @@ import (
 	"syscall"
 
 	"github.com/anttikivi/ratatoskr/internal/config"
+	"github.com/anttikivi/ratatoskr/internal/mailer"
 	"github.com/anttikivi/ratatoskr/internal/server"
+	"github.com/anttikivi/ratatoskr/internal/submission"
 	"github.com/anttikivi/ratatoskr/internal/version"
 )
 
 var errUnexpectedArgument = errors.New("unexpected positional argument")
-
-// unavailableSubmitter fails every submission. It is a placeholder until
-// sending emails is implemented.
-type unavailableSubmitter struct{}
 
 func main() {
 	ctx := context.Background()
@@ -60,18 +58,35 @@ func main() {
 	}))
 	slog.SetDefault(logger)
 
+	srv, err := newServer(cfg, logger)
+	if err != nil {
+		slog.ErrorContext(ctx, "failed to start", "error", err)
+		os.Exit(1)
+	}
+
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 
-	err = run(ctx, server.New(cfg, unavailableSubmitter{}, logger), sigCh)
+	err = run(ctx, srv, sigCh)
 	if err != nil {
 		os.Exit(1)
 	}
 }
 
-// Submit implements server.Submitter.
-func (unavailableSubmitter) Submit(context.Context, string, *config.Endpoint, []byte) error {
-	return server.ErrUnavailable
+// newServer creates the server with everything that it needs for handling the
+// submissions.
+func newServer(cfg *config.Config, logger *slog.Logger) (*server.Server, error) {
+	sender, err := mailer.New(cfg.SMTP)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create the mailer: %w", err)
+	}
+
+	submitter, err := submission.New(cfg, sender, logger)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load the templates: %w", err)
+	}
+
+	return server.New(cfg, submitter, logger), nil
 }
 
 // run runs the server until it fails or a signal is received and then shuts it

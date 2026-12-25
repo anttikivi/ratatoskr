@@ -26,6 +26,8 @@ import (
 // tests can check the exit status.
 const runMainEnv = "RATATOSKR_TEST_RUN_MAIN"
 
+const configName = "config.json"
+
 func TestMain(m *testing.M) {
 	if os.Getenv(runMainEnv) != "" {
 		main()
@@ -41,9 +43,15 @@ func TestMain(m *testing.M) {
 func newProgram(t *testing.T, address string) *exec.Cmd {
 	t.Helper()
 
-	path := filepath.Join(t.TempDir(), "config.json")
+	dir := t.TempDir()
+	path := filepath.Join(dir, configName)
 
-	err := os.WriteFile(path, fmt.Appendf(nil, `{
+	err := os.WriteFile(filepath.Join(dir, "message.txt"), []byte("Hello"), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = os.WriteFile(path, fmt.Appendf(nil, `{
   "httpAddress": %q,
   "logLevel": "error",
   "bodyMaxBytes": 1024,
@@ -110,6 +118,30 @@ func TestProgramFailsIfPortIsTaken(t *testing.T) {
 	// The failure must be logged even with the log level "error".
 	if !strings.Contains(string(output), "address already in use") {
 		t.Errorf("the failure was not logged: %s", output)
+	}
+}
+
+func TestProgramFailsIfTemplateIsMissing(t *testing.T) {
+	t.Parallel()
+
+	cmd := newProgram(t, "127.0.0.1:1")
+
+	err := os.Remove(filepath.Join(filepath.Dir(cmd.Args[2]), "message.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	output, err := cmd.CombinedOutput()
+
+	exitErr, ok := errors.AsType[*exec.ExitError](err)
+	if !ok || exitErr.ExitCode() != 1 {
+		t.Errorf("expected exit status 1, got: %v", err)
+	}
+
+	for _, want := range []string{`endpoint \"contact\"`, "message.txt"} {
+		if !strings.Contains(string(output), want) {
+			t.Errorf("expected %q in the output: %s", want, output)
+		}
 	}
 }
 
@@ -223,8 +255,8 @@ func TestParseFlagsRejectsPositionalArguments(t *testing.T) {
 	t.Parallel()
 
 	for _, args := range [][]string{
-		{"config.json"},
-		{"-config", "config.json", "oops", "-http-address", ":8080"},
+		{configName},
+		{"-config", configName, "oops", "-http-address", ":8080"},
 		{"--", "-log-level=debug"},
 	} {
 		_, _, err := parseFlags(newFlagSet(), args)

@@ -44,13 +44,15 @@ type Submitter interface {
 	// unchecked, and it may be empty. The endpoint is shared by all requests
 	// and must not be modified.
 	//
-	// Submit must return nil only if the submission was sent, as that makes the
-	// server report success. The server recognizes errors that wrap
-	// ErrInvalidPayload, ErrDelivery, or ErrUnavailable and responds to all
-	// others with 500. Returned errors are logged, so they must not contain
-	// submitted values.
+	// Submit must return nil only if the submission was sent or if it was
+	// discarded because of a honeypot member, as that makes the server report
+	// success. The server recognizes errors that wrap ErrInvalidPayload,
+	// ErrDelivery, or ErrUnavailable and responds to all others with 500.
+	// Returned errors are logged, so they must not contain submitted values.
 	//
-	// The context is canceled if the client closes the connection. It has no
+	// The context is canceled if the client closes the connection. That must
+	// not stop the sending of a valid submission. The server waits for Submit
+	// to return even then, also when shutting down. The context has no
 	// deadline, so Submit must limit its own duration to the SMTP timeout. It
 	// may be called concurrently.
 	Submit(ctx context.Context, name string, endpoint *config.Endpoint, body []byte) error
