@@ -24,6 +24,10 @@ import (
 const tokenHeader = "X-Ratatoskr-Token" //nolint:gosec // name of the header, not a token
 
 var (
+	// ErrDiscarded is returned by a Submitter if it deliberately did not send
+	// the submission because of a honeypot member. The server responds as if it
+	// had been sent, as bots must not find out.
+	ErrDiscarded = errors.New("discarded because of the honeypot")
 	// ErrInvalidPayload is returned by a Submitter if the body is not a valid
 	// submission to the endpoint. The server responds to it with 400.
 	ErrInvalidPayload = errors.New("invalid payload")
@@ -44,11 +48,10 @@ type Submitter interface {
 	// unchecked, and it may be empty. The endpoint is shared by all requests
 	// and must not be modified.
 	//
-	// Submit must return nil only if the submission was sent or if it was
-	// discarded because of a honeypot member, as that makes the server report
-	// success. The server recognizes errors that wrap ErrInvalidPayload,
-	// ErrDelivery, or ErrUnavailable and responds to all others with 500.
-	// Returned errors are logged, so they must not contain submitted values.
+	// Submit must return nil only if the submission was sent. The server
+	// recognizes errors that wrap ErrDiscarded, ErrInvalidPayload, ErrDelivery,
+	// or ErrUnavailable and responds to all others with 500. Returned errors
+	// are logged, so they must not contain submitted values.
 	//
 	// The context is canceled if the client closes the connection. That must
 	// not stop the sending of a valid submission. The server waits for Submit
@@ -178,7 +181,19 @@ func (h *submitHandler) handleSubmission(w http.ResponseWriter, r *http.Request,
 	}
 
 	err = h.submitter.Submit(r.Context(), h.name, h.endpoint, body)
-	if err == nil {
+	finish(r.Context(), w, info.logger.With("endpoint", h.name), err)
+}
+
+// finish logs the outcome of a submission and responds to it. The error is the
+// one from the submitter.
+func finish(ctx context.Context, w http.ResponseWriter, logger *slog.Logger, err error) {
+	if err == nil || errors.Is(err, ErrDiscarded) {
+		if err == nil {
+			logger.InfoContext(ctx, "submission sent")
+		} else {
+			logger.InfoContext(ctx, "submission discarded because of the honeypot")
+		}
+
 		// The sites clear their forms only on this status.
 		w.WriteHeader(http.StatusResetContent)
 
@@ -192,7 +207,7 @@ func (h *submitHandler) handleSubmission(w http.ResponseWriter, r *http.Request,
 		level = slog.LevelInfo
 	}
 
-	info.logger.Log(r.Context(), level, "submission failed", "error", err)
+	logger.Log(ctx, level, "submission failed", "error", err)
 	writeError(w, status)
 }
 

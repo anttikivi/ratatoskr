@@ -5,10 +5,8 @@
 package submission //nolint:testpackage // test the validation and the templates directly
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -89,23 +87,20 @@ func testEndpoint(t *testing.T) *config.Endpoint {
 	}
 }
 
-// newTestSubmitter returns a submitter for the endpoint "contact" and the output
-// of its logger.
-func newTestSubmitter(t *testing.T, endpoint *config.Endpoint, sender senderFunc) (*Submitter, *bytes.Buffer) {
+// newTestSubmitter returns a submitter for the endpoint "contact".
+func newTestSubmitter(t *testing.T, endpoint *config.Endpoint, sender senderFunc) *Submitter {
 	t.Helper()
-
-	var output bytes.Buffer
 
 	cfg := &config.Config{ //nolint:exhaustruct_v5 // the submitter does not use the other settings
 		Endpoints: map[string]config.Endpoint{"contact": *endpoint},
 	}
 
-	submitter, err := New(cfg, sender, slog.New(slog.NewTextHandler(&output, nil)))
+	submitter, err := New(cfg, sender)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	return submitter, &output
+	return submitter
 }
 
 // submit sends the body to the endpoint and returns the sent message, or nil if
@@ -115,7 +110,7 @@ func submit(t *testing.T, endpoint *config.Endpoint, body string) (*mailer.Messa
 
 	var sent *mailer.Message
 
-	submitter, output := newTestSubmitter(t, endpoint, func(_ context.Context, message *mailer.Message) error {
+	submitter := newTestSubmitter(t, endpoint, func(_ context.Context, message *mailer.Message) error {
 		sent = message
 
 		return nil
@@ -123,15 +118,13 @@ func submit(t *testing.T, endpoint *config.Endpoint, body string) (*mailer.Messa
 
 	err := submitter.Submit(t.Context(), "contact", endpoint, []byte(body))
 	if err != nil {
-		output.WriteString(err.Error()) //nolint:revive // never fails
-
 		if sent != nil {
 			t.Error("sent a message for a submission that failed")
 		}
-	}
 
-	if strings.Contains(output.String(), secret) {
-		t.Errorf("submitted values in the output: %s", output)
+		if strings.Contains(err.Error(), secret) {
+			t.Errorf("submitted values in the error: %v", err)
+		}
 	}
 
 	return sent, err
@@ -354,22 +347,9 @@ func TestSubmitHoneypot(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			endpoint := testEndpoint(t)
-			submitter, output := newTestSubmitter(t, endpoint, func(context.Context, *mailer.Message) error {
-				t.Error("sent a message")
-
-				return nil
-			})
-
-			err := submitter.Submit(t.Context(), "contact", endpoint, []byte(body))
-			if err != nil {
-				t.Errorf("expected success, got: %v", err)
-			}
-
-			log := output.String()
-			if !strings.Contains(log, "discarded") || !strings.Contains(log, "endpoint=contact") ||
-				strings.Contains(log, secret) {
-				t.Errorf("unexpected log: %s", log)
+			_, err := submit(t, testEndpoint(t), body)
+			if !errors.Is(err, server.ErrDiscarded) {
+				t.Errorf("expected ErrDiscarded, got: %v", err)
 			}
 		})
 	}
@@ -441,7 +421,7 @@ func TestSubmitSenderErrors(t *testing.T) {
 		new(mailer.DeliveryError): server.ErrDelivery,
 		errTest:                   errTest,
 	} {
-		submitter, _ := newTestSubmitter(t, endpoint, func(context.Context, *mailer.Message) error { return sendErr })
+		submitter := newTestSubmitter(t, endpoint, func(context.Context, *mailer.Message) error { return sendErr })
 
 		err := submitter.Submit(t.Context(), "contact", endpoint, []byte(payload("")))
 		if !errors.Is(err, want) || errors.Is(err, server.ErrInvalidPayload) ||
@@ -456,7 +436,7 @@ func TestSubmitDetachesFromRequest(t *testing.T) {
 
 	endpoint := testEndpoint(t)
 	ctx, cancel := context.WithCancel(t.Context())
-	submitter, _ := newTestSubmitter(t, endpoint, func(ctx context.Context, _ *mailer.Message) error {
+	submitter := newTestSubmitter(t, endpoint, func(ctx context.Context, _ *mailer.Message) error {
 		cancel()
 
 		return ctx.Err()
@@ -472,7 +452,7 @@ func TestSubmitUnknownEndpoint(t *testing.T) {
 	t.Parallel()
 
 	endpoint := testEndpoint(t)
-	submitter, _ := newTestSubmitter(t, endpoint, nil)
+	submitter := newTestSubmitter(t, endpoint, nil)
 
 	err := submitter.Submit(t.Context(), "other", endpoint, []byte(payload("")))
 	if !errors.Is(err, errUnknownEndpoint) {
@@ -556,7 +536,7 @@ func TestNewRejectsInvalidTemplates(t *testing.T) {
 				Endpoints: map[string]config.Endpoint{"contact": *testEndpoint(t), "broken": *endpoint},
 			}
 
-			_, err := New(cfg, nil, slog.New(slog.DiscardHandler))
+			_, err := New(cfg, nil)
 			if err == nil || !strings.Contains(err.Error(), `endpoint "broken"`) ||
 				!strings.Contains(err.Error(), test.want) {
 				t.Errorf("expected an error with %q, got: %v", test.want, err)

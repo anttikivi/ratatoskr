@@ -233,7 +233,13 @@ func TestSubmissionIsSent(t *testing.T) {
 			t.Parallel()
 
 			smtpServer := smtptest.New(t, "none")
-			startProgram(t, smtpServer, 10*time.Second).expectStatus(t, endpoint, test.body, http.StatusResetContent)
+			p := startProgram(t, smtpServer, 10*time.Second)
+
+			p.expectStatus(t, endpoint, test.body, http.StatusResetContent)
+
+			if !strings.Contains(p.logs.String(), "submission sent") {
+				t.Errorf("the submission is not in the logs: %s", p.logs)
+			}
 
 			messages := smtpServer.Messages()
 			if len(messages) != 1 {
@@ -277,7 +283,7 @@ func TestSubmissionIsNotSent(t *testing.T) {
 	}{
 		"honeypot": {
 			strings.Replace(contactPayload, `"website":""`, `"website":"Hei"`, 1),
-			"endpoint=contact",
+			"discarded because of the honeypot",
 			http.StatusResetContent,
 		},
 		"no consent": {

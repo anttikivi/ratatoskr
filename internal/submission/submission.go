@@ -10,7 +10,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"net/mail"
 	"slices"
@@ -40,14 +39,13 @@ type Sender interface {
 // endpoint, and sends the results as emails. It implements server.Submitter.
 type Submitter struct {
 	sender    Sender
-	logger    *slog.Logger
 	templates map[string]*messageTemplates
 }
 
 // New creates a submitter for the endpoints in cfg, which must come from
 // config.Load. It fails if any of the templates cannot be read, parsed, or
 // rendered.
-func New(cfg *config.Config, sender Sender, logger *slog.Logger) (*Submitter, error) {
+func New(cfg *config.Config, sender Sender) (*Submitter, error) {
 	templates := make(map[string]*messageTemplates, len(cfg.Endpoints))
 
 	for _, name := range slices.Sorted(maps.Keys(cfg.Endpoints)) {
@@ -61,7 +59,7 @@ func New(cfg *config.Config, sender Sender, logger *slog.Logger) (*Submitter, er
 		templates[name] = parsed
 	}
 
-	return &Submitter{sender: sender, logger: logger, templates: templates}, nil
+	return &Submitter{sender: sender, templates: templates}, nil
 }
 
 // Submit implements server.Submitter.
@@ -73,10 +71,7 @@ func (s *Submitter) Submit(ctx context.Context, name string, endpoint *config.En
 
 	values, err := decodePayload(endpoint.Members, body)
 	if errors.Is(err, errHoneypot) {
-		// Bots must not find out that the submission was not sent.
-		s.logger.InfoContext(ctx, "submission discarded because of the honeypot", "endpoint", name)
-
-		return nil
+		return server.ErrDiscarded
 	}
 
 	if err != nil {

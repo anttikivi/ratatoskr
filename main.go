@@ -81,7 +81,7 @@ func newServer(cfg *config.Config, logger *slog.Logger) (*server.Server, error) 
 		return nil, fmt.Errorf("failed to create the mailer: %w", err)
 	}
 
-	submitter, err := submission.New(cfg, sender, logger)
+	submitter, err := submission.New(cfg, sender)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load the templates: %w", err)
 	}

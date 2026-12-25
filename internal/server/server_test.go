@@ -500,6 +500,46 @@ func TestSubmitterErrors(t *testing.T) {
 	}
 }
 
+func TestSubmissionLog(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		err    error
+		want   string
+		status int
+	}{
+		"sent": {nil, `level=INFO msg="submission sent"`, http.StatusResetContent},
+		"discarded": {
+			fmt.Errorf("test: %w", ErrDiscarded),
+			`level=INFO msg="submission discarded because of the honeypot"`,
+			http.StatusResetContent,
+		},
+		"invalid":  {ErrInvalidPayload, `level=INFO msg="submission failed"`, http.StatusBadRequest},
+		"delivery": {ErrDelivery, `level=ERROR msg="submission failed"`, http.StatusBadGateway},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var logs bytes.Buffer
+
+			w := do(New(
+				testConfig(),
+				submitterFunc(func(context.Context, string, *config.Endpoint, []byte) error { return test.err }),
+				slog.New(slog.NewTextHandler(&logs, nil)),
+			).HTTPServer.Handler, newSubmission(t))
+
+			expectStatus(t, w, test.status)
+
+			want := test.want + " requestId=" + w.Header().Get("X-Request-ID") + " endpoint=contact"
+			if strings.Count(logs.String(), "submission ") != 1 || !strings.Contains(logs.String(), want) {
+				t.Errorf("expected only %q about the submission: %s", want, &logs)
+			}
+		})
+	}
+}
+
 func TestPanicRecovery(t *testing.T) {
 	t.Parallel()
 
