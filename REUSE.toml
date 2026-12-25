@@ -1,6 +1,6 @@
 version = 1
 
 [[annotations]]
-path = ["**/*.md", "**/.gitignore", "go.mod", "go.sum"]
+path = ["**/*.md", "**/.gitignore", "examples/**/*.json", "go.mod", "go.sum"]
 SPDX-FileCopyrightText = "© 2026 Antti Kivi <antti@anttikivi.com>"
 SPDX-License-Identifier = "Apache-2.0"

@@ -1,0 +1,69 @@
+{
+  "httpAddress": "127.0.0.1:8080",
+  "logLevel": "info",
+  "trustedProxies": ["127.0.0.1", "::1"],
+  "bodyMaxBytes": 65536,
+  "rateLimit": {
+    "perIpPerEndpoint": 5,
+    "window": "10m"
+  },
+  "smtp": {
+    "host": "smtp.example.com",
+    "port": 587,
+    "tlsMode": "starttls",
+    "heloName": "forms.example.com",
+    "username": "forms@example.com",
+    "passwordEnv": "SMTP_PASSWORD",
+    "timeout": "10s"
+  },
+  "endpoints": {
+    "contact": {
+      "token": "replace-this-contact-token",
+      "allowedOrigins": ["https://example.com", "https://www.example.com"],
+      "from": "Example Website <forms@example.com>",
+      "to": ["info@example.com"],
+      "replyToMember": "email",
+      "subjectTemplate": "New contact request: {{.name}}",
+      "textTemplate": "templates/en/contact.txt",
+      "htmlTemplate": "templates/en/contact.html",
+      "members": {
+        "name": { "type": "string", "required": true },
+        "email": { "type": "string", "required": true },
+        "phone": { "type": "string" },
+        "message": { "type": "string", "required": true },
+        "consent": { "type": "bool", "required": true },
+        "website": { "type": "string", "honeypot": true }
+      }
+    },
+    "rental": {
+      "token": "replace-this-rental-token",
+      "allowedOrigins": ["https://rental.example.com"],
+      "from": "Example Rental <forms@example.com>",
+      "to": ["rental@example.com", "info@example.com"],
+      "replyToMember": "email",
+      "subjectTemplate": "New contact request: {{.name}}",
+      "textTemplate": "templates/en/rental.txt",
+      "htmlTemplate": "templates/en/rental.html",
+      "rateLimit": {
+        "perIpPerEndpoint": 10,
+        "window": "1h"
+      },
+      "bodyMaxBytes": 32768,
+      "members": {
+        "name": { "type": "string", "required": true },
+        "email": { "type": "string", "required": true },
+        "phone": { "type": "string" },
+        "message": { "type": "string", "required": true },
+        "consent": { "type": "bool", "required": true },
+        "website": { "type": "string", "honeypot": true },
+        "rentalItems": {
+          "type": "objects",
+          "members": {
+            "count": { "type": "int", "required": true },
+            "name": { "type": "string", "required": true }
+          }
+        }
+      }
+    }
+  }
+}

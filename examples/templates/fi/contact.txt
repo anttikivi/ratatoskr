@@ -1,0 +1,15 @@
+{{- /*
+SPDX-FileCopyrightText: © 2026 Antti Kivi <antti@anttikivi.com>
+
+SPDX-License-Identifier: Apache-2.0
+*/ -}}
+Verkkosivustolta lähetettiin uusi yhteydenottopyyntö.
+
+Nimi: {{.name}}
+Sähköposti: {{.email}}
+{{- if .phone}}
+Puhelinnumero: {{.phone}}
+{{- end}}
+
+Viesti:
+{{.message}}

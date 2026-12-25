@@ -1,0 +1,31 @@
+{{- /*
+SPDX-FileCopyrightText: © 2026 Antti Kivi <antti@anttikivi.com>
+
+SPDX-License-Identifier: Apache-2.0
+*/ -}}
+<!doctype html>
+<html lang="fi">
+  <head>
+    <meta charset="utf-8">
+    <title>Uusi yhteydenottopyyntö</title>
+  </head>
+  <body style="font-family: Arial, Helvetica, sans-serif; font-size: 16px; line-height: 1.5;">
+    <p>Verkkosivustolta lähetettiin uusi yhteydenottopyyntö.</p>
+    <p><strong>Nimi:</strong> {{.name}}</p>
+    <p><strong>Sähköposti:</strong> {{.email}}</p>
+    {{- if .phone}}
+    <p><strong>Puhelinnumero:</strong> {{.phone}}</p>
+    {{- end}}
+    <p><strong>Viesti:</strong></p>
+    {{- /* Unlike CSS alone, "pre" keeps the line breaks in all email clients. */}}
+    <pre style="margin: 0; font-family: Arial, Helvetica, sans-serif; font-size: 16px; white-space: pre-wrap;">{{.message}}</pre>
+    {{- if .rentalItems}}
+    <p><strong>Vuokrattavat tuotteet:</strong></p>
+    <ul>
+      {{- range .rentalItems}}
+      <li>{{.count}} kpl {{.name}}</li>
+      {{- end}}
+    </ul>
+    {{- end}}
+  </body>
+</html>

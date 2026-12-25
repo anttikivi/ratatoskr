@@ -1,0 +1,57 @@
+# SPDX-FileCopyrightText: © 2026 Antti Kivi <antti@anttikivi.com>
+#
+# SPDX-License-Identifier: Apache-2.0
+
+[Unit]
+Description=Ratatoskr contact form backend
+Documentation=https://github.com/anttikivi/ratatoskr
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+User=ratatoskr
+Group=ratatoskr
+ExecStart=/usr/local/bin/ratatoskr -config /etc/ratatoskr/config.json
+
+# Contains SMTP_PASSWORD, which the config refers to in "passwordEnv". systemd
+# reads the file as root, so the user of the service needs no access to it.
+EnvironmentFile=/etc/ratatoskr/ratatoskr.env
+
+Restart=on-failure
+RestartSec=5s
+
+# When stopping, the program finishes the requests in progress for up to 15
+# seconds plus "smtp.timeout", which is 10 seconds in the example config.
+TimeoutStopSec=30s
+
+# The program needs the network and read access to its config, its templates, and
+# the DNS and CA certificate files of the system. It writes no files.
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+RemoveIPC=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target
