@@ -294,6 +294,44 @@ func TestBodyMaxBytes(t *testing.T) {
 	}
 }
 
+// The client must get the whole response even if it has sent much more than the
+// server reads. Like nginx by default, it asks to close the connection, in
+// which case net/http does not read the rest of the body.
+func TestTooLargeBodyDoesNotResetConnection(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(newTestHandler(acceptAll))
+	defer srv.Close()
+
+	var dialer net.Dialer
+
+	conn, err := dialer.DialContext(t.Context(), "tcp", srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer conn.Close()
+
+	r := newSubmission(t)
+	r.Close = true
+	r.ContentLength = 20_000
+	setBody(r, int(r.ContentLength))
+
+	err = r.Write(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	response, err := io.ReadAll(conn)
+	if err != nil {
+		t.Errorf("the connection was not closed cleanly: %v", err)
+	}
+
+	if !strings.HasPrefix(string(response), "HTTP/1.1 413 ") {
+		t.Errorf("unexpected response: %s", response)
+	}
+}
+
 // newRentalSubmission returns a request that the endpoint "rental" accepts.
 func newRentalSubmission(t *testing.T) *http.Request {
 	t.Helper()

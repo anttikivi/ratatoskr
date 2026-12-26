@@ -170,7 +170,7 @@ func (h *submitHandler) handleSubmission(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, h.bodyMaxBytes))
+	body, err := io.ReadAll(http.MaxBytesReader(unwrapWriter(w), r.Body, h.bodyMaxBytes))
 	if err != nil {
 		writeError(w, bodyErrorStatus(err))
 
@@ -214,6 +214,21 @@ func (h *submitHandler) validToken(token string) bool {
 	hash := sha256.Sum256([]byte(token))
 
 	return subtle.ConstantTimeCompare(hash[:], h.tokenHash[:]) == 1
+}
+
+// unwrapWriter returns the original writer from net/http. MaxBytesReader needs
+// it for closing the connection so that the client can read the response, but
+// does not look for it behind other writers. Otherwise, the connection could be
+// reset while the client is still sending the body.
+func unwrapWriter(w http.ResponseWriter) http.ResponseWriter {
+	for {
+		wrapper, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return w
+		}
+
+		w = wrapper.Unwrap()
+	}
 }
 
 // submitErrorStatus returns the status for an error from the submitter.
