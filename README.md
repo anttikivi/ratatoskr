@@ -20,6 +20,9 @@ no submissions.
 
 ## Installation
 
+Before version 1.0.0, a new minor version (0.x) can contain breaking changes.
+The [changelog](CHANGELOG.md) lists them, so read it before upgrading.
+
 ### From a release
 
 The [releases](https://github.com/anttikivi/ratatoskr/releases) contain binaries

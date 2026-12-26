@@ -6,15 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.1.0] - 2026-12-26
 
 Initial release of Ratatoskr, an HTTP server that turns contact form submissions
 from static websites into emails over SMTP.
 
 ### Added
 
-- HTTP API for submitting forms as JSON to `/v1/submit/<endpoint>`, and a health
-  check at `/health`.
+- HTTP API for submitting forms as JSON to `/v1/submit/<endpoint>`, with CORS
+  for the allowed origins, and a health check at `/health`.
 - JSON config file with any number of endpoints, each with its own token,
   allowed origins, recipients, members, and templates. The `-config`,
   `-http-address`, and `-log-level` flags select the file and override its
@@ -25,6 +25,7 @@ from static websites into emails over SMTP.
   They are checked with sample submissions when the program starts.
 - `ratatoskr check` command that validates the config and the templates without
   starting the server, for testing changes before a restart.
+- `ratatoskr version` command that prints the version.
 - Sending through any SMTP server with STARTTLS, implicit TLS, or no encryption.
   The password can be read from an environment variable.
 - Reply-To address from a member of the submission.
@@ -39,4 +40,5 @@ from static websites into emails over SMTP.
 - Example config, English and Finnish email templates, systemd unit, and nginx
   config.
 
-[Unreleased]: https://github.com/anttikivi/ratatoskr/commits/master
+[Unreleased]: https://github.com/anttikivi/ratatoskr/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/anttikivi/ratatoskr/releases/tag/v0.1.0
