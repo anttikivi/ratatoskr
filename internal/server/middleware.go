@@ -96,8 +96,16 @@ func instrument(next handlerFunc, proxies config.TrustedProxies, logger *slog.Lo
 			next(sw, r, info)
 		}(r.Context())
 
-		info.logger.InfoContext(
+		// Monitoring would otherwise fill the logs. Only GET and HEAD requests
+		// succeed on this path.
+		level := slog.LevelInfo
+		if r.URL.Path == healthPath && sw.status == http.StatusOK {
+			level = slog.LevelDebug
+		}
+
+		info.logger.Log(
 			r.Context(),
+			level,
 			"request handled",
 			"method", r.Method,
 			"path", r.URL.Path,

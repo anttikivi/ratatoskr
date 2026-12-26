@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/anttikivi/ratatoskr/internal/config"
@@ -26,23 +27,35 @@ import (
 	"github.com/anttikivi/ratatoskr/internal/version"
 )
 
-var errUnexpectedArgument = errors.New("unexpected positional argument")
+// Commands of the program. Without one, it starts the server.
+const (
+	commandCheck   = "check"
+	commandVersion = "version"
+)
+
+var (
+	errUnexpectedArgument = errors.New("unexpected positional argument")
+	errUnknownCommand     = errors.New("unknown command")
+)
 
 func main() {
 	ctx := context.Background()
 
-	if len(os.Args) > 1 {
-		if os.Args[1] == "version" {
-			_, err := fmt.Fprintf(os.Stdout, "ratatoskr version %s\n", version.Version)
-			if err != nil {
-				log.Fatal(err)
-			}
-
-			return
-		}
+	command, args, err := parseCommand(os.Args[1:])
+	if err != nil {
+		log.Fatal(err)
 	}
 
-	path, overrides, err := parseFlags(flag.CommandLine, os.Args[1:])
+	if command == commandVersion {
+		_, err = fmt.Fprintf(os.Stdout, "ratatoskr version %s\n", version.Version)
+		if err != nil {
+			log.Fatal(err)
+		}
+
+		return
+	}
+
+	path, overrides, err := parseFlags(flag.CommandLine, args)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -56,9 +69,27 @@ func main() {
 		AddSource: false,
 		Level:     cfg.LogLevel,
 	}))
-	slog.SetDefault(logger)
 
 	srv, err := newServer(cfg, logger)
+
+	// The check must do everything that can fail before listening, so it ends
+	// only here. This is before slog.SetDefault, as that would redirect the
+	// output of the log package from the standard error.
+	if command == commandCheck {
+		if err != nil {
+			log.Fatal(err)
+		}
+
+		_, err = fmt.Fprintln(os.Stdout, "the config and the templates are valid")
+		if err != nil {
+			log.Fatal(err)
+		}
+
+		return
+	}
+
+	slog.SetDefault(logger)
+
 	if err != nil {
 		slog.ErrorContext(ctx, "failed to start", "error", err)
 		os.Exit(1)
@@ -123,13 +154,28 @@ func run(ctx context.Context, srv *server.Server, sigCh <-chan os.Signal) error 
 	return runErr
 }
 
+// parseCommand returns the command and the arguments after it. The command is
+// empty if the arguments start with a flag or there are none.
+func parseCommand(args []string) (string, []string, error) {
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		return "", args, nil
+	}
+
+	switch args[0] {
+	case commandCheck, commandVersion:
+		return args[0], args[1:], nil
+	default:
+		return "", nil, fmt.Errorf("%w: %q", errUnknownCommand, args[0])
+	}
+}
+
 // parseFlags defines the command-line flags in the given flag set and parses
 // them from args. It returns the path to the config file and the settings that
 // override the values from the file.
 func parseFlags(flags *flag.FlagSet, args []string) (string, config.Overrides, error) {
 	var overrides config.Overrides
 
-	path := flags.String("config", "/etc/ratatoskr.json", "path to the config file")
+	path := flags.String("config", "/etc/ratatoskr/config.json", "path to the config file")
 
 	flags.StringVar(
 		&overrides.HTTPAddress,

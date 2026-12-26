@@ -480,10 +480,9 @@ func TestSubmitterErrors(t *testing.T) {
 		err    error
 		status int
 	}{
-		"invalid":     {fmt.Errorf("%w: missing member", ErrInvalidPayload), http.StatusBadRequest},
-		"delivery":    {fmt.Errorf("%w: %w", ErrDelivery, errTest), http.StatusBadGateway},
-		"unavailable": {ErrUnavailable, http.StatusServiceUnavailable},
-		"internal":    {errTest, http.StatusInternalServerError},
+		"invalid":  {fmt.Errorf("%w: missing member", ErrInvalidPayload), http.StatusBadRequest},
+		"delivery": {fmt.Errorf("%w: %w", ErrDelivery, errTest), http.StatusBadGateway},
+		"internal": {errTest, http.StatusInternalServerError},
 	}
 
 	for name, test := range tests {
@@ -631,6 +630,44 @@ func TestRequestLog(t *testing.T) {
 		if strings.Contains(logs.String(), secret) {
 			t.Errorf("the log contains %q: %s", secret, &logs)
 		}
+	}
+}
+
+func TestRequestLogLevel(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		method string
+		path   string
+		want   slog.Level
+	}{
+		"health":              {http.MethodGet, healthPath, slog.LevelDebug},
+		"health with HEAD":    {http.MethodHead, healthPath, slog.LevelDebug},
+		"health with POST":    {http.MethodPost, healthPath, slog.LevelInfo},
+		"health with OPTIONS": {http.MethodOptions, healthPath, slog.LevelInfo},
+		"unknown path":        {http.MethodGet, healthPath + "/", slog.LevelInfo},
+		"submission":          {http.MethodPost, testContactPath, slog.LevelInfo},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var logs bytes.Buffer
+
+			logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{ //nolint:exhaustruct_v5 // use defaults
+				Level: slog.LevelDebug,
+			}))
+
+			r := newSubmission(t)
+			r.Method, r.URL.Path = test.method, test.path
+			do(New(testConfig(), submitterFunc(acceptAll), logger).HTTPServer.Handler, r)
+
+			want := "level=" + test.want.String() + ` msg="request handled"`
+			if !strings.Contains(logs.String(), want) {
+				t.Errorf("expected %q in the log: %s", want, &logs)
+			}
+		})
 	}
 }
 

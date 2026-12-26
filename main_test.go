@@ -6,6 +6,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -16,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -26,7 +28,32 @@ import (
 // tests can check the exit status.
 const runMainEnv = "RATATOSKR_TEST_RUN_MAIN"
 
-const configName = "config.json"
+const (
+	configName   = "config.json"
+	templateName = "message.txt"
+	// invalidTemplateName is a template that uses the unknown member "missing".
+	invalidTemplateName = "invalid.txt"
+	testPassword        = "test-secret"
+)
+
+// testConfig is the format of a valid config that listens on the given address.
+const testConfig = `{
+  "httpAddress": %q,
+  "logLevel": "error",
+  "bodyMaxBytes": 1024,
+  "rateLimit": {"perIpPerEndpoint": 5, "window": "1m"},
+  "smtp": {"host": "smtp.example.com"},
+  "endpoints": {
+    "contact": {
+      "token": "test-token",
+      "allowedOrigins": ["https://example.com"],
+      "from": "sender@example.com",
+      "to": ["recipient@example.com"],
+      "subjectTemplate": "Hello",
+      "textTemplate": "message.txt"
+    }
+  }
+}`
 
 func TestMain(m *testing.M) {
 	if os.Getenv(runMainEnv) != "" {
@@ -43,34 +70,33 @@ func TestMain(m *testing.M) {
 func newProgram(t *testing.T, address string) *exec.Cmd {
 	t.Helper()
 
+	return newCommand(t, "-config", writeConfig(t, fmt.Sprintf(testConfig, address)))
+}
+
+// writeConfig writes the config to a new directory, with a valid template and
+// one that uses an unknown member, and returns its path.
+func writeConfig(t *testing.T, config string) string {
+	t.Helper()
+
 	dir := t.TempDir()
-	path := filepath.Join(dir, configName)
 
-	err := os.WriteFile(filepath.Join(dir, "message.txt"), []byte("Hello"), 0o600)
-	if err != nil {
-		t.Fatal(err)
+	for name, content := range map[string]string{
+		configName:          config,
+		templateName:        "Hello",
+		invalidTemplateName: "{{.missing}}",
+	} {
+		err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	err = os.WriteFile(path, fmt.Appendf(nil, `{
-  "httpAddress": %q,
-  "logLevel": "error",
-  "bodyMaxBytes": 1024,
-  "rateLimit": {"perIpPerEndpoint": 5, "window": "1m"},
-  "smtp": {"host": "smtp.example.com"},
-  "endpoints": {
-    "contact": {
-      "token": "test-token",
-      "allowedOrigins": ["https://example.com"],
-      "from": "sender@example.com",
-      "to": ["recipient@example.com"],
-      "subjectTemplate": "Hello",
-      "textTemplate": "message.txt"
-    }
-  }
-}`, address), 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
+	return filepath.Join(dir, configName)
+}
+
+// newCommand returns a command that runs the program with the arguments.
+func newCommand(t *testing.T, args ...string) *exec.Cmd {
+	t.Helper()
 
 	executable, err := os.Executable()
 	if err != nil {
@@ -81,7 +107,7 @@ func newProgram(t *testing.T, address string) *exec.Cmd {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	t.Cleanup(cancel)
 
-	cmd := exec.CommandContext(ctx, executable, "-config", path) //nolint:gosec // runs the test binary itself
+	cmd := exec.CommandContext(ctx, executable, args...) //nolint:gosec // runs the test binary itself
 
 	cmd.Env = append(os.Environ(), runMainEnv+"=1")
 
@@ -126,7 +152,7 @@ func TestProgramFailsIfTemplateIsMissing(t *testing.T) {
 
 	cmd := newProgram(t, "127.0.0.1:1")
 
-	err := os.Remove(filepath.Join(filepath.Dir(cmd.Args[2]), "message.txt"))
+	err := os.Remove(filepath.Join(filepath.Dir(cmd.Args[2]), templateName))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +164,7 @@ func TestProgramFailsIfTemplateIsMissing(t *testing.T) {
 		t.Errorf("expected exit status 1, got: %v", err)
 	}
 
-	for _, want := range []string{`endpoint \"contact\"`, "message.txt"} {
+	for _, want := range []string{`endpoint \"contact\"`, templateName} {
 		if !strings.Contains(string(output), want) {
 			t.Errorf("expected %q in the output: %s", want, output)
 		}
@@ -200,6 +226,134 @@ func TestProgramExitsCleanlyOnSignal(t *testing.T) {
 	}
 }
 
+// checkCommand runs a command that is expected to finish by itself. If wantErr
+// is empty, the command must succeed and print one line to the standard output.
+// Otherwise, it must fail and print only an error that contains wantErr.
+func checkCommand(t *testing.T, cmd *exec.Cmd, wantErr string) {
+	t.Helper()
+
+	var stdout, stderr bytes.Buffer
+
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	err := cmd.Run()
+
+	if strings.Contains(stdout.String()+stderr.String(), testPassword) {
+		t.Errorf("the output contains the password: %s%s", &stdout, &stderr)
+	}
+
+	if wantErr == "" {
+		if err != nil {
+			t.Errorf("expected exit status 0, got: %v", err)
+		}
+
+		if stdout.String() != "the config and the templates are valid\n" || stderr.Len() != 0 {
+			t.Errorf("unexpected output %q and error output %q", &stdout, &stderr)
+		}
+
+		return
+	}
+
+	// The status is negative if the program was still running at the timeout.
+	exitErr, ok := errors.AsType[*exec.ExitError](err)
+	if !ok || exitErr.ExitCode() <= 0 {
+		t.Errorf("expected a nonzero exit status, got: %v", err)
+	}
+
+	if stdout.Len() != 0 || !strings.Contains(stderr.String(), wantErr) {
+		t.Errorf("expected only an error with %q, got output %q and error output %q", wantErr, &stdout, &stderr)
+	}
+}
+
+func TestCheck(t *testing.T) {
+	t.Parallel()
+
+	const (
+		configFlag   = "-config"
+		host         = `"host": "smtp.example.com"`
+		addressFlag  = "-http-address"
+		logLevelFlag = "-log-level"
+	)
+
+	listener := listen(t)
+	t.Cleanup(func() {
+		_ = listener.Close()
+	})
+
+	// Each test replaces a part of the valid config and adds arguments. It is
+	// expected to succeed if there is no wanted error.
+	tests := map[string]struct {
+		oldConfig string
+		newConfig string
+		wantErr   string
+		args      []string
+	}{
+		"valid":         {"", "", "", nil},
+		"occupied port": {"", "", "", []string{addressFlag, listener.Addr().String()}},
+		"address only in flags": {
+			`"httpAddress": "127.0.0.1:1",`, "", "", []string{addressFlag, ":8080", logLevelFlag, "debug"},
+		},
+		"password variable": {host, host + `, "username": "user", "passwordEnv": "TEST_PASSWORD"`, "", nil},
+		"missing password variable": {
+			host, host + `, "username": "user", "passwordEnv": "TEST_MISSING"`, "TEST_MISSING", nil,
+		},
+		"password without username": {
+			host, host + `, "password": "` + testPassword + `"`, "invalid SMTP configuration", nil,
+		},
+		"invalid config": {
+			`"bodyMaxBytes": 1024`, `"bodyMaxBytes": 0`, "bodyMaxBytes must be positive", nil,
+		},
+		"missing template": {templateName, "other.txt", "other.txt", nil},
+		"unknown member":   {templateName, invalidTemplateName, `no entry for key "missing"`, nil},
+		// A start would not log the error with this level.
+		"high log level": {
+			templateName, invalidTemplateName, `no entry for key "missing"`, []string{logLevelFlag, "error+4"},
+		},
+		"invalid address":  {"", "", "invalid HTTP address", []string{addressFlag, "localhost"}},
+		"invalid level":    {"", "", "failed to parse the log level", []string{logLevelFlag, "loud"}},
+		"unknown flag":     {"", "", "flag provided but not defined: -oops", []string{"-oops"}},
+		"extra argument":   {"", "", `unexpected positional argument: "oops"`, []string{"oops"}},
+		"repeated command": {"", "", `unexpected positional argument: "check"`, []string{commandCheck}},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			config := strings.Replace(fmt.Sprintf(testConfig, "127.0.0.1:1"), test.oldConfig, test.newConfig, 1)
+			cmd := newCommand(t, append([]string{commandCheck, configFlag, writeConfig(t, config)}, test.args...)...)
+			cmd.Env = append(cmd.Env, "TEST_PASSWORD="+testPassword)
+
+			checkCommand(t, cmd, test.wantErr)
+		})
+	}
+}
+
+func TestUnknownCommand(t *testing.T) {
+	t.Parallel()
+
+	for _, command := range []string{"chekc", "", "Check"} {
+		t.Run(command, func(t *testing.T) {
+			t.Parallel()
+
+			// The config is valid, so that a server would start.
+			listener := listen(t)
+			address := listener.Addr().String()
+
+			err := listener.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			cmd := newProgram(t, address)
+			cmd.Args = slices.Insert(cmd.Args, 1, command)
+
+			checkCommand(t, cmd, fmt.Sprintf("unknown command: %q", command))
+		})
+	}
+}
+
 func newFlagSet() *flag.FlagSet {
 	flags := flag.NewFlagSet("ratatoskr", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
@@ -235,7 +389,7 @@ func TestParseFlagsDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if path != "/etc/ratatoskr.json" || overrides.HTTPAddress != "" || overrides.LogLevel != nil {
+	if path != "/etc/ratatoskr/config.json" || overrides.HTTPAddress != "" || overrides.LogLevel != nil {
 		t.Errorf("unexpected defaults: path %q, overrides %+v", path, overrides)
 	}
 }

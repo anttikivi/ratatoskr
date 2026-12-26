@@ -90,7 +90,7 @@ func startProgram(t *testing.T, smtpServer *smtptest.Server, timeout time.Durati
 
 	dir := t.TempDir()
 	files := map[string]string{
-		"message.txt":         "{{.name}}, {{.email}}{{if .phone}}, {{.phone}}{{end}}\n\n{{.message}}\n",
+		templateName:          "{{.name}}, {{.email}}{{if .phone}}, {{.phone}}{{end}}\n\n{{.message}}\n",
 		"message.html":        "<h1>{{.name}}</h1>\n<p>{{.message}}</p>\n",
 		"rental/message.txt":  "{{range .rentalItems}}{{.count}} kpl {{.name}}\n{{end}}",
 		"rental/message.html": "{{with .rentalItems}}<ol>{{range .}}<li>{{.count}} {{.name}}</li>{{end}}</ol>{{end}}\n",

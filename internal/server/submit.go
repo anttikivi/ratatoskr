@@ -36,9 +36,6 @@ var (
 	// or timed out or the server rejected the message. The server responds to
 	// it with 502.
 	ErrDelivery = errors.New("failed to deliver the email")
-	// ErrUnavailable is returned by a Submitter if it cannot currently handle
-	// any submissions. The server responds to it with 503.
-	ErrUnavailable = errors.New("submissions are unavailable")
 )
 
 // Submitter validates submissions and sends them as emails.
@@ -49,9 +46,9 @@ type Submitter interface {
 	// and must not be modified.
 	//
 	// Submit must return nil only if the submission was sent. The server
-	// recognizes errors that wrap ErrDiscarded, ErrInvalidPayload, ErrDelivery,
-	// or ErrUnavailable and responds to all others with 500. Returned errors
-	// are logged, so they must not contain submitted values.
+	// recognizes errors that wrap ErrDiscarded, ErrInvalidPayload, or
+	// ErrDelivery and responds to all others with 500. Returned errors are
+	// logged, so they must not contain submitted values.
 	//
 	// The context is canceled if the client closes the connection. That must
 	// not stop the sending of a valid submission. The server waits for Submit
@@ -226,8 +223,6 @@ func submitErrorStatus(err error) int {
 		return http.StatusBadRequest
 	case errors.Is(err, ErrDelivery):
 		return http.StatusBadGateway
-	case errors.Is(err, ErrUnavailable):
-		return http.StatusServiceUnavailable
 	default:
 		return http.StatusInternalServerError
 	}

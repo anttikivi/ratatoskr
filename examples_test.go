@@ -343,3 +343,12 @@ Hei!
 		})
 	}
 }
+
+func TestExampleConfigPassesCheck(t *testing.T) {
+	t.Parallel()
+
+	cmd := newCommand(t, commandCheck, "-config", filepath.Join("examples", configName))
+	cmd.Env = append(cmd.Env, "SMTP_PASSWORD="+testPassword)
+
+	checkCommand(t, cmd, "")
+}

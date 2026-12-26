@@ -139,20 +139,41 @@ the host and the credentials of your SMTP server as described below.
 
 Ratatoskr reads one JSON file when it starts. It does not reload the file or the
 templates, so restart it after changing them. It refuses to start if anything in
-the file is invalid. Unknown and duplicate options are errors, option names are
-case-sensitive, and comments are not allowed.
+the file is invalid, which you can [check](#command-line) before restarting.
+Unknown and duplicate options are errors, option names are case-sensitive, and
+comments are not allowed.
 
 See [`examples/config.json`](examples/config.json) for a complete file.
 
 ### Command line
 
-| Command or flag           | Default               | Description                                                         |
-| ------------------------- | --------------------- | ------------------------------------------------------------------- |
-| `ratatoskr version`       |                       | Prints the version and exits. `version` must be the first argument. |
-| `-config <path>`          | `/etc/ratatoskr.json` | Path to the config file.                                            |
-| `-http-address <address>` | from the config file  | Overrides `httpAddress`.                                            |
-| `-log-level <level>`      | from the config file  | Overrides `logLevel`.                                               |
-| `-h`                      |                       | Lists the flags and exits.                                          |
+| Command or flag           | Default                      | Description                                                                            |
+| ------------------------- | ---------------------------- | -------------------------------------------------------------------------------------- |
+| `ratatoskr`               |                              | Starts the server.                                                                     |
+| `ratatoskr check`         |                              | Checks the config and the templates and exits, without starting the server. See below. |
+| `ratatoskr version`       |                              | Prints the version and exits.                                                          |
+| `-config <path>`          | `/etc/ratatoskr/config.json` | Path to the config file.                                                               |
+| `-http-address <address>` | from the config file         | Overrides `httpAddress`.                                                               |
+| `-log-level <level>`      | from the config file         | Overrides `logLevel`.                                                                  |
+| `-h`                      |                              | Lists the flags and exits.                                                             |
+
+A command must be the first argument. The flags are for starting the server and
+for `check`.
+
+`ratatoskr check` does everything that a start does before it begins to listen:
+it validates the config, reads the password from the variable in `passwordEnv`,
+and [renders the templates with samples](#startup-check). It does not listen on
+the address, connect to the SMTP server, or write files, so it also works while
+Ratatoskr is running. If a start would get as far as listening, it prints one
+line and exits with the status 0. Otherwise, it prints the reason to the
+standard error and exits with another status.
+
+For checking a config on your own machine, the variable in `passwordEnv` can
+have any value, as the check does not use the password:
+
+```sh
+SMTP_PASSWORD=unused ratatoskr check -config config.json
+```
 
 ### Durations
 
@@ -200,8 +221,9 @@ memory, so restarting resets them.
 
 Prefer `passwordEnv` over `password`, so that the config file contains no
 secrets. The server must support the `PLAIN` or the `LOGIN` authentication
-mechanism and at least TLS 1.2. Starting Ratatoskr does not connect to the SMTP
-server, so send a test submission after changing these options.
+mechanism and at least TLS 1.2. Neither starting Ratatoskr nor `ratatoskr check`
+connects to the SMTP server, so send a test submission after changing these
+options.
 
 ### Endpoints
 
@@ -364,7 +386,8 @@ support it.
 When Ratatoskr starts, it renders the templates with sample submissions: with
 all members, with only the required ones, and with each optional member added or
 left out. It does not start if one of these fails, for example because of a
-syntax error or a misspelled `{{.nmae}}`. It cannot find:
+syntax error or a misspelled `{{.nmae}}`. [`ratatoskr check`](#command-line)
+does the same without starting the server. Neither can find:
 
 - Misspelled names in `index`, which does not fail if there is no such member. A
   text template shows `<no value>`, and an HTML template shows nothing.
@@ -467,7 +490,6 @@ only repeats the name of the status.
 | 429    | The client reached the rate limit. `Retry-After` has the seconds until it resets.             | Ask the visitor to try again later.                                                             |
 | 500    | Something unexpected failed, such as a template. The log tells the reason.                    | Say that sending failed, and give another way to make contact.                                  |
 | 502    | The email could not be given to the SMTP server.                                              | Same as for 500. See the note below.                                                            |
-| 503    | Submissions are unavailable. Reserved: this version does not return it.                       | Same as for 500.                                                                                |
 
 > [!IMPORTANT]
 > There are no automatic retries and no queue. If the SMTP server cannot be
@@ -532,6 +554,31 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now ratatoskr
 ```
 
+After changing the config, the templates, or the password, check them before
+restarting. The check needs the variable from `passwordEnv` like the service
+does. This runs it as the same user and lets systemd read the variable from the
+file, so the password is not on the command line:
+
+```sh
+sudo systemd-run --quiet --collect --pipe --wait \
+  --property=User=ratatoskr --property=Group=ratatoskr \
+  --property=EnvironmentFile=/etc/ratatoskr/ratatoskr.env \
+  /usr/local/bin/ratatoskr check -config /etc/ratatoskr/config.json
+```
+
+If it succeeds, restart the service:
+
+```sh
+sudo systemctl restart ratatoskr
+```
+
+To test a new config before replacing the one in use, give the check its path
+instead. Relative template paths are relative to the new file.
+
+The unit does not run the check in `ExecStartPre=`, as that would not help:
+systemd stops the running service before it, so a failure would still leave the
+service stopped.
+
 ### Reverse proxy
 
 [`examples/nginx.conf`](examples/nginx.conf) is a server block for nginx. With
@@ -580,7 +627,8 @@ closed the page.
 
 `GET /health` returns the status 200 with an empty body when the server is
 running. It does not check that the SMTP server works. The proxy does not need
-to make it public.
+to make it public. Successful checks are logged only with the log level `debug`,
+so that monitoring does not fill the logs.
 
 ```sh
 curl -fsS http://127.0.0.1:8080/health
@@ -589,8 +637,8 @@ curl -fsS http://127.0.0.1:8080/health
 ### Logs
 
 The logs are lines of `key=value` pairs on the standard output. Errors in the
-config file and the flags are on the standard error instead. With systemd, both
-are in the journal:
+config file and on the command line are on the standard error instead. With
+systemd, both are in the journal:
 
 ```sh
 journalctl -u ratatoskr
@@ -602,7 +650,8 @@ read and checked also has a line about its outcome. Requests rejected before
 that, for example because of the origin, the token, or the rate limit, only have
 the first line. The lines of one request have the same `requestId`, which is
 also in the `X-Request-ID` header of the response. The level is `info`, or
-`error` if sending failed.
+`error` if sending failed. The exceptions are successful `GET` and `HEAD`
+requests to `/health`, which have the level `debug`.
 
 Submitted values and tokens are never logged. A rejected submission is logged
 with the name of the member and the problem, and a failed email with the stage
